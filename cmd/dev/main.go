@@ -20,6 +20,7 @@ import (
 	blockfall "github.com/plainsight/slopframework/games/blockfall/server"
 	brawlbit "github.com/plainsight/slopframework/games/brawlbit/server"
 	ironvale "github.com/plainsight/slopframework/games/ironvale/server"
+	jackyd "github.com/plainsight/slopframework/games/jackyd/server"
 	kartwheel "github.com/plainsight/slopframework/games/kartwheel/server"
 	thornwood "github.com/plainsight/slopframework/games/thornwood/server"
 	wildbound "github.com/plainsight/slopframework/games/wildbound/server"
@@ -35,6 +36,7 @@ var games = map[string]func(game.Config) (*game.Server, error){
 	"brawlbit":  brawlbit.New,
 	"kartwheel": kartwheel.New,
 	"ironvale":  ironvale.New,
+	"jackyd":    jackyd.New,
 	"thornwood": thornwood.New,
 	"wildbound": wildbound.New,
 }

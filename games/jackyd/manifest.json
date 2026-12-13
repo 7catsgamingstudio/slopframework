@@ -1,0 +1,8 @@
+{
+  "name": "jackyd",
+  "title": "Jacky-D",
+  "description": "A frantic card race for up to four. Flip cards off your deck as fast as you can: first to lay down the jack of diamonds wins. Bots fill the table.",
+  "players": "1-4",
+  "port": 8207,
+  "color": "#d7263d"
+}

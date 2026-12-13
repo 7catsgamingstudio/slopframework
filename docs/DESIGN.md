@@ -47,6 +47,7 @@ client/            JS library (served at /games/lib/slop/)
   src/input        keyboard / pointer / gamepad + action bindings
   src/audio        WebAudio wrapper, chiptune sequencer
   src/net          identity, connection, codec, state sync, prediction, rollback
+  src/cards        card drawing and the interactive card table
   test/            node --test unit tests
 server/            Go game-server library
   auth/            Ed25519 JWT sign/verify
@@ -54,8 +55,9 @@ server/            Go game-server library
   wire/            binary codec + protocol constants
   game/            server, sessions, rooms, RPC, rollback, state sync, input queues, lobby, relay
   rating/          Glicko-2 ratings and leaderboards
+  cards/           generic card table: piles, visibility, rules, bots, table rooms
 identity/          identity service (package) — cmd/identity is the binary
-games/<name>/      blockfall, brawlbit, kartwheel, ironvale, thornwood, wildbound
+games/<name>/      blockfall, brawlbit, kartwheel, ironvale, thornwood, wildbound, jackyd
   manifest.json
   client/          static game files
   sim/             Go simulation (authoritative) + test vectors
@@ -558,6 +560,56 @@ size so menus and the game share one pixel grid.
   click a card or press 1–3 for its menu, Q/W/E/R queue moves, F sends out at
   the cursor or recalls, 4–9 use bag items, B hides the shop, Tab scoreboard,
   M music. Spectating bot matches works like Thornwood's.
+
+## Card table (`server/cards`, `client/src/cards`)
+
+A generic shared table for card games. The server owns everything; each
+player is sent only what they may see.
+
+* **Model.** A `Table` has seats and piles. A pile has an owner seat (or -1,
+  shared), a position and rotation in table units (a 1000-unit square, seat 0
+  at the bottom, the other seats spread evenly around it), a layout (`stack`,
+  `fan`, `row`) and a visibility: `FaceDown` (a deck), `FaceUp` (a discard
+  pile) or `OwnerOnly` (a hand). Rules place piles in seat-local coordinates
+  with `AddSeatPile`, so one layout works for any number of seats. Card IDs
+  are numbered in a random order after the deal, so an ID says nothing about
+  a face.
+* **Rules.** `cards.Rules` is `Setup`, `CanTake(seat, pile)`,
+  `CanDrop(seat, card, from, to)` and `Dropped` (call `t.Win` to end the game);
+  `BotRules.BotPlan` lets bots play. A refused drop puts the card back where it
+  came from.
+* **Views.** `Table.ViewFor(seat)` filters faces: hidden cards are sent with
+  rank 0 and no ID, a carried card is shown only to its carrier, and stack
+  piles send a count plus the top few cards (`Pile.Show`). Each pile carries
+  `t` (you may take from it now) and `d` (your carried card may be dropped
+  here), so clients can highlight targets without knowing the rules. A view
+  also lists the drops since the last one (for animation) and `ack`, the
+  number of your actions the server has processed.
+* **Room.** `cards.NewRoom(Config)` is a `game.RoomHandler` with `Lobby`,
+  bots that fill the table (they move their cursor to the pile, pick up,
+  carry and drop at human-like speed) and a seat handed to a bot when its
+  player leaves. Messages: `cur {x, y}`, `take {p}`, `drop {p}`. The room
+  sends `table` (your view) whenever the table changes, immediately after a
+  take or drop, and `cur` (the cursors that moved) at its 30 Hz tick.
+* **Client.** `CardTable` rotates the table so your seat is at the bottom,
+  streams your cursor at 30 Hz, and predicts: pressing on a pile with `t`
+  picks the card up at once (its face appears when the server answers), and
+  letting go drops it on the nearest pile with `d` within a magnet radius,
+  or sends it home. The card flies there straight away; the server's answer
+  (matched by `ack` and the reported drop) confirms it or sends it back.
+  Other players' cursors glide towards their latest position (exponential
+  smoothing), and their carried card hangs under the cursor, tilting with
+  its speed. A quick click picks a card up and keeps it on the cursor until
+  the next click. `drawCard` draws procedural faces and backs at any
+  rotation, with text rasterised at the on-screen size.
+
+## Jacky-D
+
+Up to four seats; bots fill the rest. Each seat has a shuffled 52-card deck
+(face down) and a pile (face up). You may only take from your own deck and
+drop on your own pile; the first jack of diamonds dropped on a pile wins.
+Each deck holds one, so the game always ends — on average after ten or so
+cards from the luckiest seat. Bots pause 0.35–0.75 s between cards.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running

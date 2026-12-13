@@ -32,3 +32,5 @@ export { RollbackSession } from './net/rollback.js';
 export { SnapshotBuffer } from './net/statesync.js';
 export { InputPredictor, CorrectionSmoother } from './net/predict.js';
 export { LockstepSession, LocalLockstep } from './net/lockstep.js';
+export { CardTable, SEAT_COLORS, BACK_COLORS } from './cards/table.js';
+export { drawCard, cardName, rankLabel, isRed, SUITS, SUIT_GLYPHS, SUIT_NAMES } from './cards/card.js';
