@@ -4,6 +4,7 @@
 // table (client/src/cards + server/cards).
 import {
   createApp, GameClient, identity, AccountWidget, createTheme, defaultTheme, CardTable, drawCard, SEAT_COLORS,
+  RoomList, drawOpenRooms, drawRoomList,
 } from '../lib/slop/index.js';
 
 const theme = createTheme(defaultTheme, {
@@ -16,9 +17,10 @@ const id = identity();
 const client = new GameClient({ game: 'jackyd' });
 const account = new AccountWidget(id);
 const table = new CardTable(client, { zoom: 0.92 });
+const roomList = new RoomList(client, { kinds: ['table'] });
 const JACK_OF_DIAMONDS = { s: 1, r: 11 };
 
-/** @type {'connecting'|'menu'|'lobby'|'table'|'account'|'help'} */
+/** @type {'connecting'|'menu'|'lobby'|'table'|'account'|'help'|'rooms'} */
 let screen = 'connecting';
 let connectError = '';
 let statusMsg = '';
@@ -44,7 +46,7 @@ client.on('reconnecting', () => { statusMsg = 'Connection lost — reconnecting�
 client.on('open', () => { statusMsg = ''; });
 client.on('room', (r) => {
   if (!r && ['lobby', 'table'].includes(screen)) { screen = 'menu'; table.reset(); }
-  if (r && ['menu', 'help', 'account'].includes(screen)) screen = 'lobby';
+  if (r && ['menu', 'help', 'account', 'rooms'].includes(screen)) screen = 'lobby';
 });
 
 async function act(fn) {
@@ -228,10 +230,21 @@ function menuScreen(width, height) {
       joinCode = ui.textField('code', joinCode.toUpperCase(), { placeholder: 'Room code', maxLength: 5 });
       if (ui.button('Join') || ui.submitted === 'code') act(async () => { await client.joinRoom(joinCode); screen = 'lobby'; });
     });
+    const open = drawOpenRooms(ui, roomList, { title: 'Open tables', empty: 'None right now — Quick Play starts one.' });
+    if (open) act(async () => { await client.joinRoom(open.id); screen = 'lobby'; });
+    if (ui.button('Browse & Watch Tables')) { screen = 'rooms'; roomList.refresh(); }
     ui.row(2, () => {
       if (ui.button('How to play')) screen = 'help';
       if (ui.button('Account')) screen = 'account';
     });
+  });
+}
+
+function roomsScreen() {
+  ui.panel('rooms', { w: 460, title: 'Tables' }, () => {
+    const pick = drawRoomList(ui, roomList, { empty: 'No public tables right now.' });
+    if (pick) act(async () => { if (pick.join) await client.joinRoom(pick.room.id); else await client.spectate(pick.room.id); screen = 'lobby'; });
+    if (ui.button('Back') || ui.back()) screen = 'menu';
   });
 }
 
@@ -315,6 +328,7 @@ app.run(({ dt, width, height }) => {
       case 'menu': menuScreen(width, height); break;
       case 'lobby': lobbyScreen(); break;
       case 'help': helpScreen(); break;
+      case 'rooms': roomsScreen(); break;
       case 'account': accountScreen(); break;
     }
   }

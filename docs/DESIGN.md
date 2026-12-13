@@ -193,7 +193,19 @@ and simply arrive in snapshots.
 results → lobby: a host, ready flags (`ready` message), a host `start`, a
 countdown once everyone is ready, an optional auto-countdown in public rooms,
 and a timed results phase. Its fields are published in the room meta
-(`host`, `countdown`).
+(`host`, `countdown`). The auto-countdown needs at least two people (and is
+cancelled if one leaves), so a player alone in a quick-match room only starts
+by readying up.
+
+### Room lists
+`room.list` returns every public room (private rooms are never listed) with
+its kind, phase, player count, whether it can be joined, and `host`, the
+first player's name. On the client, `RoomList` polls it every few seconds
+while it is on screen; `drawOpenRooms` draws the joinable lobbies inside a
+menu panel ("Sam's game · 2/4 · Join") and `drawRoomList` draws a full list
+with Join for open lobbies and Watch for matches in progress. Every game's
+main menu shows its open lobbies, so nobody has to type a code to play
+together.
 
 ### Ratings
 `server/rating` is Glicko-2 (checked against Glickman's worked example) with

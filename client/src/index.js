@@ -19,6 +19,7 @@ export { rgba, hsl, mix, shade, alpha, packColor } from './gfx/color.js';
 export { UI } from './ui/ui.js';
 export { defaultTheme, retroTheme, pixelTheme, createTheme } from './ui/theme.js';
 export { AccountWidget } from './ui/account.js';
+export { RoomList, drawOpenRooms, drawRoomList } from './ui/rooms.js';
 export { TextInputBridge } from './ui/textinput.js';
 
 export { Input } from './input/input.js';

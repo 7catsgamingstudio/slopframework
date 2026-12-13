@@ -1,7 +1,7 @@
 // Brawlbit client: chunky pixel menus, character select, online rollback duels,
 // spectating, and offline Versus CPU / Local Versus / Training.
 import {
-  createApp, GameClient, identity, RollbackSession, AccountWidget, PixelView, pixelTheme, createTheme,
+  createApp, GameClient, identity, RollbackSession, AccountWidget, PixelView, pixelTheme, createTheme, RoomList, drawOpenRooms, drawRoomList,
 } from '../lib/slop/index.js';
 import { brawlbitSim, newMatch, step, attackBox, FX, IN, ST, PH, MV, Moves, Chars, RoundFrames, ChargeTime } from './sim.js';
 import {
@@ -88,7 +88,7 @@ let lastState = null;
 /** @type {any} */
 let lastResult = null;
 /** @type {any[]} */
-let rooms = [];
+const roomList = new RoomList(client, { kinds: ['duel'] });
 /** @type {any} */
 let leaderboard = null;
 const hud = { drain: [1, 1] };
@@ -600,6 +600,8 @@ function menuOverlay() {
       joinCode = ui.textField('code', joinCode.toUpperCase(), { placeholder: 'CODE', maxLength: 5 });
       if (ui.button('JOIN') || ui.submitted === 'code') act(async () => { await client.joinRoom(joinCode); screen = 'lobby'; });
     });
+    const open = drawOpenRooms(ui, roomList, { max: 2, upper: true, short: true, empty: 'NONE YET' });
+    if (open) act(async () => { await client.joinRoom(open.id); screen = 'lobby'; });
     if (ui.button('VERSUS CPU')) openSelect('cpu');
     ui.row(2, () => {
       if (ui.button('LOCAL VS')) openSelect('local');
@@ -629,9 +631,7 @@ function offlineMenuOverlay() {
   });
 }
 
-async function refreshRooms() {
-  try { rooms = await client.listRooms('duel'); } catch (e) { statusMsg = String(e.message).toUpperCase(); }
-}
+function refreshRooms() { return roomList.refresh(); }
 
 async function loadLeaderboard() {
   leaderboard = null;
@@ -643,13 +643,10 @@ async function loadLeaderboard() {
 
 function roomsOverlay() {
   ui.panel('rooms', { w: px(220), title: 'MATCHES' }, () => {
-    if (!rooms.length) ui.label('NO MATCHES RIGHT NOW.', { dim: true });
-    for (const r of rooms.slice(0, 6)) {
-      const open = r.phase === 'lobby' && r.open;
-      if (ui.selectable(`${r.players}/${r.max}  ${r.phase.toUpperCase()}`, false, { id: r.id, right: open ? 'JOIN' : 'WATCH' })) {
-        if (open) act(async () => { await client.joinRoom(r.id); screen = 'lobby'; });
-        else act(async () => { await client.spectate(r.id); screen = 'lobby'; });
-      }
+    const pick = drawRoomList(ui, roomList, { upper: true, empty: 'NO MATCHES RIGHT NOW.' });
+    if (pick) {
+      if (pick.join) act(async () => { await client.joinRoom(pick.room.id); screen = 'lobby'; });
+      else act(async () => { await client.spectate(pick.room.id); screen = 'lobby'; });
     }
     ui.row(2, () => {
       if (ui.button('REFRESH')) refreshRooms();

@@ -140,3 +140,76 @@ func TestLobbyFlowAndSpectatorHistory(t *testing.T) {
 		}
 	}
 }
+
+type autoRoom struct {
+	*Lobby
+	meta    LobbyMeta
+	started int
+}
+
+func (a *autoRoom) Init(r *Room) {
+	r.SetTickRate(30)
+	a.Lobby = NewLobby(LobbyConfig{
+		MinPlayers:     1,
+		ReadyCountdown: 100 * time.Millisecond,
+		AutoCountdown:  300 * time.Millisecond,
+		OnStart:        func(r *Room) { a.started++ },
+	}, &a.meta)
+	a.Lobby.Init(r)
+	r.Meta = &a.meta
+}
+
+func TestQuickMatchNeedsTwoOrReady(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	srv := New(Config{Name: "test", PublicKey: pub})
+	srv.DefineRoom("q", 4, func() RoomHandler { return &autoRoom{} })
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	phase := func() string {
+		for _, s := range srv.ListRooms("q") {
+			return s.Phase
+		}
+		return ""
+	}
+
+	// Alone in a public room: no automatic start.
+	a := dial(t, url, priv, "a")
+	a.rpc("room.quick", map[string]any{"kind": "q"})
+	time.Sleep(600 * time.Millisecond)
+	if p := phase(); p != PhaseLobby {
+		t.Fatalf("a lone player started a match: %s", p)
+	}
+	if l := srv.ListRooms("q"); len(l) != 1 || l[0].Host != "Na" || !l[0].Open {
+		t.Fatalf("room list %+v", l)
+	}
+	// A second player starts the automatic countdown; leaving cancels it.
+	b := dial(t, url, priv, "b")
+	b.rpc("room.quick", map[string]any{"kind": "q"})
+	time.Sleep(100 * time.Millisecond)
+	b.rpc("room.leave", map[string]any{})
+	time.Sleep(600 * time.Millisecond)
+	if p := phase(); p != PhaseLobby {
+		t.Fatalf("countdown should stop when the second player leaves: %s", p)
+	}
+	// Readying up alone starts.
+	a.send(map[string]any{"t": "msg", "e": "ready", "d": map[string]any{"ready": true}})
+	time.Sleep(400 * time.Millisecond)
+	if p := phase(); p != PhasePlaying {
+		t.Fatalf("ready solo player should start: %s", p)
+	}
+	// Two players without readying: automatic start.
+	c, d := dial(t, url, priv, "c"), dial(t, url, priv, "d")
+	c.rpc("room.quick", map[string]any{"kind": "q"})
+	d.rpc("room.quick", map[string]any{"kind": "q"})
+	time.Sleep(700 * time.Millisecond)
+	n := 0
+	for _, s := range srv.ListRooms("q") {
+		if s.Phase == PhasePlaying {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("two players should auto-start: %+v", srv.ListRooms("q"))
+	}
+}

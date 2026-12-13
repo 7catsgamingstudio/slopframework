@@ -397,9 +397,13 @@ func (r *Room) Publish() {
 }
 
 func (r *Room) updateSummary() {
+	host := ""
+	if len(r.players) > 0 {
+		host = r.players[0].Name
+	}
 	r.srv.mu.Lock()
 	r.sum = RoomSummary{ID: r.ID, Code: r.Code, Kind: r.Kind, Phase: r.Phase, Players: len(r.players),
-		Max: r.MaxPlayers, Spectators: len(r.spectators), Open: r.Open && len(r.players) < r.MaxPlayers}
+		Max: r.MaxPlayers, Spectators: len(r.spectators), Open: r.Open && len(r.players) < r.MaxPlayers, Host: host}
 	r.srv.mu.Unlock()
 }
 

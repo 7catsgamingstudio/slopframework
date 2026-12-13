@@ -341,6 +341,8 @@ type RoomSummary struct {
 	Max        int    `json:"max"`
 	Spectators int    `json:"spectators"`
 	Open       bool   `json:"open"`
+	// Host is the name of the room's first player (for room lists).
+	Host string `json:"host,omitempty"`
 }
 
 // ListRooms returns public rooms of a kind ("" for all), fullest first.

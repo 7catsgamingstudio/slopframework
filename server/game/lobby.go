@@ -30,7 +30,8 @@ type LobbyConfig struct {
 	MinHostStart int
 	// ReadyCountdown runs once everyone is ready or the host presses start (default 3s).
 	ReadyCountdown time.Duration
-	// AutoCountdown starts in public rooms once MinPlayers are present (0 = never).
+	// AutoCountdown starts in public rooms once MinPlayers, and at least two
+	// players, are present (0 = never). A player alone starts by readying up.
 	AutoCountdown time.Duration
 	// ResultsDuration is how long the results phase lasts before the lobby reopens (default 6s).
 	ResultsDuration time.Duration
@@ -51,6 +52,7 @@ type Lobby struct {
 	Meta    *LobbyMeta
 	countAt time.Time
 	shown   int
+	auto    bool // the running countdown is the automatic one
 }
 
 // NewLobby returns a Lobby that publishes into meta.
@@ -129,7 +131,7 @@ func (l *Lobby) Handle(r *Room, p *Player, event string, data json.RawMessage) b
 		return true
 	case "start":
 		if r.Phase == PhaseLobby && p.ID == l.Meta.Host && len(r.Players()) >= l.Cfg.MinHostStart {
-			l.countAt = time.Now().Add(l.Cfg.ReadyCountdown)
+			l.countAt, l.auto = time.Now().Add(l.Cfg.ReadyCountdown), false
 			l.publish(r)
 		}
 		return true
@@ -144,7 +146,7 @@ func (l *Lobby) OnTick(r *Room, tick uint64) {
 	}
 	left := time.Until(l.countAt)
 	if left <= 0 {
-		l.countAt = time.Time{}
+		l.countAt, l.auto = time.Time{}, false
 		l.Meta.Countdown = 0
 		if len(r.Players()) == 0 {
 			return
@@ -189,15 +191,20 @@ func (l *Lobby) update(r *Room) {
 	switch {
 	case len(ps) < l.Cfg.MinPlayers:
 		// The host may still have forced a start with fewer players.
-		if len(ps) < l.Cfg.MinHostStart {
-			l.countAt = time.Time{}
+		if len(ps) < l.Cfg.MinHostStart || l.auto {
+			l.countAt, l.auto = time.Time{}, false
 		}
 	case allReady:
 		if l.countAt.IsZero() || time.Until(l.countAt) > l.Cfg.ReadyCountdown {
-			l.countAt = time.Now().Add(l.Cfg.ReadyCountdown)
+			l.countAt, l.auto = time.Now().Add(l.Cfg.ReadyCountdown), false
 		}
-	case !r.Private && l.Cfg.AutoCountdown > 0 && l.countAt.IsZero():
-		l.countAt = time.Now().Add(l.Cfg.AutoCountdown)
+	case !r.Private && l.Cfg.AutoCountdown > 0 && len(ps) >= 2:
+		if l.countAt.IsZero() {
+			l.countAt, l.auto = time.Now().Add(l.Cfg.AutoCountdown), true
+		}
+	case l.auto:
+		// Too few people for the automatic start (someone left).
+		l.countAt, l.auto = time.Time{}, false
 	}
 	l.publish(r)
 }

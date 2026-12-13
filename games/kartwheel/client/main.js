@@ -3,7 +3,7 @@
 // time trials.
 import {
   createApp, GameClient, identity, AccountWidget, SnapshotBuffer, InputPredictor, CorrectionSmoother,
-  Camera, createTheme, defaultTheme, mat4,
+  Camera, createTheme, defaultTheme, mat4, RoomList, drawOpenRooms, drawRoomList,
 } from '../lib/slop/index.js';
 import { defaultTrack, grid, stepKart, speedOf, IN, ITEM, DT, Laps, MaxSpeed } from './sim.js';
 import { decodeSnapshot, lerpKart, RACE, EV, COUNTDOWN_TICKS } from './net.js';
@@ -82,7 +82,7 @@ let joinCode = '';
 let showDebug = false;
 let confirmLeave = false;
 /** @type {any[]} */
-let rooms = [];
+const roomList = new RoomList(client, { kinds: ['race'] });
 /** @type {any} */
 let leaderboard = null;
 
@@ -423,6 +423,8 @@ function menuScreen(width, height) {
       joinCode = ui.textField('code', joinCode.toUpperCase(), { placeholder: 'Room code', maxLength: 5 });
       if (ui.button('Join') || ui.submitted === 'code') act(async () => { await client.joinRoom(joinCode); screen = 'lobby'; });
     });
+    const open = drawOpenRooms(ui, roomList, { title: 'Open races', empty: 'None right now — Quick Race starts one.' });
+    if (open) act(async () => { await client.joinRoom(open.id); screen = 'lobby'; });
     if (ui.button('Time Trial (offline)')) startTrial();
     if (ui.button('Watch Races')) { screen = 'rooms'; refreshRooms(); }
     ui.row(2, () => {
@@ -463,9 +465,7 @@ function lobbyScreen() {
   });
 }
 
-async function refreshRooms() {
-  try { rooms = await client.listRooms('race'); } catch (e) { statusMsg = e.message; }
-}
+function refreshRooms() { return roomList.refresh(); }
 
 async function loadLeaderboard() {
   leaderboard = null;
@@ -477,13 +477,10 @@ async function loadLeaderboard() {
 
 function roomsScreen() {
   ui.panel('rooms', { w: 460, title: 'Races' }, () => {
-    if (!rooms.length) ui.label('No public races right now.', { dim: true });
-    for (const r of rooms) {
-      const open = r.phase === 'lobby' && r.open;
-      if (ui.selectable(`${r.players}/${r.max} racers · ${r.phase}`, false, { id: r.id, right: open ? 'Join' : 'Watch' })) {
-        if (open) act(async () => { await client.joinRoom(r.id); screen = 'lobby'; });
-        else act(async () => { await client.spectate(r.id); screen = 'lobby'; });
-      }
+    const pick = drawRoomList(ui, roomList, { empty: 'No public races right now.' });
+    if (pick) {
+      if (pick.join) act(async () => { await client.joinRoom(pick.room.id); screen = 'lobby'; });
+      else act(async () => { await client.spectate(pick.room.id); screen = 'lobby'; });
     }
     ui.row(2, () => {
       if (ui.button('Refresh')) refreshRooms();

@@ -3,7 +3,7 @@
 // and the RTS interface (selection, commands, build placement, HUD).
 import {
   createApp, GameClient, identity, AccountWidget, LockstepSession, LocalLockstep, Texture,
-  createTheme, defaultTheme,
+  createTheme, defaultTheme, RoomList, drawOpenRooms, drawRoomList,
 } from '../lib/slop/index.js';
 import { ironvaleSim, K_UNIT, K_BLD, K_ORE, K_VENT, O_IDLE, O_CONSTRUCT, canPlace, techOK, placings } from './sim.js';
 import { encode } from './cmd.js';
@@ -35,7 +35,7 @@ let connectError = '';
 let statusMsg = '';
 let busy = false;
 let joinCode = '';
-let rooms = [];
+const roomList = new RoomList(client, { kinds: ['match', 'team', 'ffa'] });
 let leaderboard = null;
 /** Skirmish setup. cpuRace -1 = random per CPU. */
 const skirmish = { mode: '1v1', race: 0, cpuRace: -1, level: 'normal' };
@@ -958,6 +958,8 @@ function menuScreen(width, height) {
       joinCode = ui.textField('code', joinCode.toUpperCase(), { placeholder: 'Room code', maxLength: 5 });
       if (ui.button('Join') || ui.submitted === 'code') act(async () => { await client.joinRoom(joinCode); screen = 'lobby'; });
     });
+    const open = drawOpenRooms(ui, roomList, { kindLabel: (k) => KIND_LABEL[k] || k });
+    if (open) act(async () => { await client.joinRoom(open.id); screen = 'lobby'; });
     if (ui.button('Watch Matches')) { screen = 'rooms'; refreshRooms(); }
     ui.row(2, () => {
       if (ui.button('Leaderboard')) { screen = 'leaderboard'; loadLeaderboard(); }
@@ -1043,25 +1045,15 @@ function lobbyScreen() {
   });
 }
 
-async function refreshRooms() {
-  try {
-    const lists = await Promise.all(['match', 'team', 'ffa'].map((k) => client.listRooms(k).then((l) => (l || []).map((r) => ({ ...r, kind: r.kind || k })))));
-    rooms = lists.flat();
-  } catch (e) { statusMsg = e.message; }
-}
+function refreshRooms() { return roomList.refresh(); }
 async function loadLeaderboard() {
   try { const [top, me] = await Promise.all([client.rpc('leaderboard'), client.rpc('profile')]); leaderboard = { top: top || [], me }; } catch (e) { statusMsg = e.message; }
 }
 
 function roomsScreen() {
   ui.panel('rooms', { w: 460, title: 'Matches' }, () => {
-    if (!rooms.length) ui.label('No public matches right now.', { dim: true });
-    for (const r of rooms) {
-      const open = r.open && r.phase === 'lobby';
-      if (ui.selectable(`${KIND_LABEL[r.kind] || r.kind} · ${r.players}/${r.max} players · ${r.phase}`, false, { id: r.id, right: open ? 'Join' : 'Watch' })) {
-        act(async () => { if (open) await client.joinRoom(r.code || r.id); else await client.spectate(r.id); screen = 'lobby'; });
-      }
-    }
+    const pick = drawRoomList(ui, roomList, { empty: 'No public matches right now.', kindLabel: (k) => KIND_LABEL[k] || k });
+    if (pick) act(async () => { if (pick.join) await client.joinRoom(pick.room.id); else await client.spectate(pick.room.id); screen = 'lobby'; });
     ui.label('Observers joining a match in progress fast-forward through it to catch up.', { dim: true, size: 13 });
     ui.row(2, () => {
       if (ui.button('Refresh')) refreshRooms();

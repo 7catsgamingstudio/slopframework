@@ -5,7 +5,7 @@
 // and storage, captures, minimap and scoreboard.
 import {
   createApp, GameClient, identity, AccountWidget, LockstepSession, LocalLockstep, Texture, ChipMusic,
-  createTheme, pixelTheme,
+  createTheme, pixelTheme, RoomList, drawOpenRooms,
 } from '../lib/slop/index.js';
 import {
   wildboundSim, K_TAMER, K_CRIT, K_TRAINER, K_ACADEMY, TR_MARCH, TR_RETURN, K_BEACON, K_LODGE, R_PARTY, R_LANE, R_WILD, R_GYM, R_GUARD, NEUTRAL,
@@ -1242,6 +1242,8 @@ function drawTitle(width, y) {
   b.text('Catch critters · win badges · break the Finest Four’s Beacon', width / 2, y + 78, { size: 16, align: 'center', color: '#e8f0ff' });
 }
 
+const roomList = new RoomList(client, { kinds: ['coop'] });
+
 function menuScreen(width, height) {
   drawTitle(width, height * 0.07);
   ui.panel('menu', { w: 380, y: 70 }, () => {
@@ -1257,6 +1259,8 @@ function menuScreen(width, height) {
       joinCode = ui.textField('code', joinCode.toUpperCase(), { placeholder: 'Room code', maxLength: 5 });
       if (ui.button('Join') || ui.submitted === 'code') act(async () => { await client.joinRoom(joinCode); screen = 'lobby'; });
     });
+    const open = drawOpenRooms(ui, roomList, { title: 'Open co-op games', size: 8, short: true, empty: 'None right now — Quick Co-op starts one.' });
+    if (open) act(async () => { await client.joinRoom(open.id); screen = 'lobby'; });
     ui.row(2, () => {
       if (ui.button('Watch Bots')) startSpectate();
       if (ui.button('How to Play')) screen = 'controls';

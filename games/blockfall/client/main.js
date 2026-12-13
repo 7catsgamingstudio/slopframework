@@ -1,7 +1,7 @@
 // Blockfall client: menus, lobby, rollback versus, spectating, solo practice.
 import {
   createApp, GameClient, identity, RollbackSession, SnapshotBuffer, AccountWidget, BinaryReader,
-  createTheme, defaultTheme, alpha,
+  createTheme, defaultTheme, alpha, RoomList, drawOpenRooms, drawRoomList,
 } from '../lib/slop/index.js';
 import { blockfallSim, newMatch, step, IN, READY_FRAMES, W, H, HIDDEN, decodeSnapshot } from './sim.js';
 import { drawBoard, viewOfSim, viewOfSnapshot, Particles, Popups, COLORS } from './render.js';
@@ -63,7 +63,7 @@ let confirmLeave = false;
 let showDebug = false;
 let desyncs = 0;
 /** @type {any[]} */
-let rooms = [];
+const roomList = new RoomList(client, { kinds: ['versus'] });
 /** @type {any} */
 let leaderboard = null;
 /** @type {any} */
@@ -271,6 +271,8 @@ function menuScreen(width, height) {
       joinCode = ui.textField('code', joinCode.toUpperCase(), { placeholder: 'Room code', maxLength: 5 });
       if (ui.button('Join') || ui.submitted === 'code') act(async () => { await client.joinRoom(joinCode); screen = 'lobby'; });
     });
+    const open = drawOpenRooms(ui, roomList);
+    if (open) act(async () => { await client.joinRoom(open.id); screen = 'lobby'; });
     if (ui.button('Browse & Watch Matches')) { screen = 'rooms'; refreshRooms(); }
     if (ui.button('Solo Practice')) startSolo();
     ui.row(2, () => {
@@ -282,9 +284,7 @@ function menuScreen(width, height) {
   });
 }
 
-async function refreshRooms() {
-  try { rooms = await client.listRooms('versus'); } catch (e) { statusMsg = e.message; }
-}
+function refreshRooms() { return roomList.refresh(); }
 
 async function loadLeaderboard() {
   leaderboard = null;
@@ -296,13 +296,11 @@ async function loadLeaderboard() {
 
 function roomsScreen() {
   ui.panel('rooms', { w: 460, title: 'Matches' }, () => {
-    if (!rooms.length) ui.label('No public rooms right now. Start one with Quick Match!', { dim: true });
-    for (const r of rooms) {
-      const label = `${r.players}/${r.max} players · ${r.phase}`;
-      if (ui.selectable(label, false, { id: r.id, right: r.phase === 'lobby' && r.open ? 'Join' : 'Watch' })) {
-        if (r.phase === 'lobby' && r.open) act(async () => { await client.joinRoom(r.id); screen = 'lobby'; });
-        else act(async () => { await client.spectate(r.id); spectating = true; startSnapshots(); screen = 'spectate'; });
-      }
+    const pick = drawRoomList(ui, roomList, { empty: 'No public rooms right now. Start one with Quick Match!' });
+    if (pick) {
+      const r = pick.room;
+      if (pick.join) act(async () => { await client.joinRoom(r.id); screen = 'lobby'; });
+      else act(async () => { await client.spectate(r.id); spectating = true; startSnapshots(); screen = 'spectate'; });
     }
     ui.row(2, () => {
       if (ui.button('Refresh')) refreshRooms();
