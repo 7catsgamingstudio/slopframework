@@ -1,0 +1,74 @@
+# Test, build and deploy to the VM over SSH (the same deploy/deploy.sh you
+# run by hand). Runs on pushes to main and from the Actions tab ("Run workflow").
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   DEPLOY_TARGET       user@host of the VM
+#   DEPLOY_SSH_KEY      private key of a deploy-only key pair (public half in
+#                       the VM user's ~/.ssh/authorized_keys)
+#   DEPLOY_KNOWN_HOSTS  output of `ssh-keyscan -p PORT host` (pins the VM's host key)
+# Optional repository variables:
+#   DEPLOY_ROOT         install root on the VM (default /srv/slop)
+#   DEPLOY_SSH_PORT     SSH port (default 22)
+#   DEPLOY_GOARCH       amd64 (default) or arm64 for ARM VMs
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time; a newer push waits rather than racing an older one.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Go tests
+        run: go test ./...
+
+      - name: Client tests
+        working-directory: client
+        run: npm ci && npm test && npm run typecheck
+
+      - name: SSH setup
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.DEPLOY_TARGET }}
+          PORT: ${{ vars.DEPLOY_SSH_PORT || '22' }}
+        run: |
+          test -n "$KEY" && test -n "$KNOWN_HOSTS" && test -n "$TARGET" || {
+            echo "::error::set the DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS and DEPLOY_TARGET secrets"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host %s\n  Port %s\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  BatchMode yes\n  ServerAliveInterval 15\n' \
+            "${TARGET#*@}" "$PORT" > ~/.ssh/config
+
+      - name: Deploy
+        env:
+          TARGET: ${{ secrets.DEPLOY_TARGET }}
+          ROOT: ${{ vars.DEPLOY_ROOT || '/srv/slop' }}
+          GOARCH: ${{ vars.DEPLOY_GOARCH || 'amd64' }}
+        run: deploy/deploy.sh "$TARGET" "$ROOT"
+
+      - name: Remove key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

@@ -46,6 +46,27 @@ deploy/deploy.sh user@your-vm
 
 `deploy.sh` runs `deploy/build.sh`. That builds static Linux binaries into `dist/`, assembles the static site, and generates `games.json` and the nginx locations from each `games/*/manifest.json`. It then streams the result to `/srv/slop` over a single SSH connection (one password prompt; only `tar` is needed on the VM) and runs `start.sh restart` on the VM. `data/` and `logs/` survive redeploys.
 
+### Deploy from GitHub Actions
+
+`.github/workflows/deploy.yml` runs the tests and then `deploy/deploy.sh` on a GitHub-hosted runner, on every push to `main` or from the Actions tab (**deploy → Run workflow**). One-time setup, from your own machine (`gh` is the GitHub CLI, signed in with `gh auth login`):
+
+```bash
+# 1. A key used only for deploys (no passphrase: the runner can't type one).
+ssh-keygen -t ed25519 -N "" -C "slop-deploy" -f ~/.ssh/slop_deploy
+# 2. Let it log in as the deploy user on the VM.
+ssh-copy-id -i ~/.ssh/slop_deploy.pub user@your-vm
+# 3. Store the secrets in the repository.
+gh secret set DEPLOY_SSH_KEY --repo PlainSight/slopframework < ~/.ssh/slop_deploy
+ssh-keyscan your-vm | gh secret set DEPLOY_KNOWN_HOSTS --repo PlainSight/slopframework
+gh secret set DEPLOY_TARGET --repo PlainSight/slopframework --body "user@your-vm"
+# Optional, only if not the defaults (/srv/slop, port 22, amd64):
+gh variable set DEPLOY_ROOT --repo PlainSight/slopframework --body "/srv/slop"
+gh variable set DEPLOY_SSH_PORT --repo PlainSight/slopframework --body "22"
+gh variable set DEPLOY_GOARCH --repo PlainSight/slopframework --body "arm64"
+```
+
+With a non-standard SSH port, scan it with `ssh-keyscan -p PORT your-vm`. Check that the scanned key is really your VM's: compare `ssh-keygen -lf <(ssh-keyscan your-vm 2>/dev/null)` with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` run on the VM. In PowerShell, pipe files instead of redirecting them: `Get-Content ~/.ssh/slop_deploy -Raw | gh secret set DEPLOY_SSH_KEY --repo PlainSight/slopframework`. Without `gh`, add the same names under the repository's **Settings → Secrets and variables → Actions** (secrets on the *Secrets* tab, the optional settings on the *Variables* tab), pasting the whole private key file including its `-----BEGIN`/`-----END` lines.
+
 Everything is served under `/games/`, so it can sit alongside an existing site. To set up nginx the first time, add one line inside your existing `server { }` block, then run `sudo nginx -t && sudo systemctl reload nginx`:
 
 ```nginx
