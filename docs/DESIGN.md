@@ -272,6 +272,16 @@ tagged with the sender's slot. For games that need no server logic.
 * Presentation: 2D boards in front of a procedurally animated 3D environment that
   reacts to play.
 
+## Errors on the page
+
+Every game page loads `lib/slop/boot.js` with a plain `<script>` before its
+module. It is written in old-style JS, so it runs even where the game's code
+cannot be parsed. It shows startup failures, uncaught errors and the first
+error of each kind thrown while drawing a frame in a box on the page, with
+the browser's user agent. It also checks up front for WebGL 2, WebSockets
+and JS modules, and notes when no frame has been drawn after 15 s. This is
+for phones and in-app web views, where there is no console to look at.
+
 ## Fullscreen and pointer lock
 
 `app.setFullscreen()` goes fullscreen and, in Chrome/Edge, takes a keyboard

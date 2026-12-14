@@ -164,7 +164,11 @@ export class App {
         frame({ dt, time: this.time, width: this.width, height: this.height });
       } catch (e) {
         console.error(e);
+        // Shown on the page by boot.js (once per message: frames repeat).
+        const w = /** @type {any} */ (window), msg = String(e && e.message);
+        if (w.slopReport && !(w.__slopSeen ||= new Set()).has(msg)) { w.__slopSeen.add(msg); w.slopReport(e, 'Error while drawing a frame'); }
       }
+      /** @type {any} */ (window).__slopStarted = true;
       this.r3d.end();
       this.batch.flush();
       this.ui.end();
