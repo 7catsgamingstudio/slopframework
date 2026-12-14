@@ -1,3 +1,4 @@
+// @ts-nocheck  (deliberately plain old-style JS: it must parse everywhere)
 // Shows problems on the page itself, for browsers without a console (phones,
 // in-app web views): load it with a plain <script> before the game's module.
 // Written in old-style JS so that it still runs where the game's own code
