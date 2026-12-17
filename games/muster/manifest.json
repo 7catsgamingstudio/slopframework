@@ -1,0 +1,8 @@
+{
+  "name": "muster",
+  "title": "Muster",
+  "description": "Deck-building autobattler on an isometric field: three races, 65 cards. Your army fights by itself; every 20 seconds it freezes and you play cards — summons, orders, tactics — to command it.",
+  "players": "1-2",
+  "port": 8208,
+  "color": "#e0ac3c"
+}

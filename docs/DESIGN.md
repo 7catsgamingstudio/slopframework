@@ -57,7 +57,7 @@ server/            Go game-server library
   rating/          Glicko-2 ratings and leaderboards
   cards/           generic card table: piles, visibility, rules, bots, table rooms
 identity/          identity service (package) — cmd/identity is the binary
-games/<name>/      blockfall, brawlbit, kartwheel, ironvale, thornwood, wildbound, jackyd
+games/<name>/      blockfall, brawlbit, kartwheel, ironvale, thornwood, wildbound, jackyd, muster
   manifest.json
   client/          static game files
   sim/             Go simulation (authoritative) + test vectors
@@ -632,6 +632,58 @@ Up to four seats; bots fill the rest. Each seat has a shuffled 52-card deck
 drop on your own pile; the first jack of diamonds dropped on a pile wins.
 Each deck holds one, so the game always ends — on average after ten or so
 cards from the luckiest seat. Bots pause 0.35–0.75 s between cards.
+
+## Muster
+
+A deck-building autobattler on lockstep (`games/muster`; JS sim in
+`client/sim.js`, data in `defs.js` and `cards.js`, CPU in `ai.js`).
+
+**Round.** A planning phase (the field is frozen; 30 s online, no limit in
+solo, or until both sides are ready), then a 20 s battle. 18 rounds; then the
+keep with more health (by %) wins. Each commander sends one `COMMIT` per
+planning phase: the ordered plays (hand index, optional map point) and a draft
+pick. Plans resolve alternately, one card per side, and the side that goes
+first swaps every round. A play is checked when it resolves; if it fails (say
+the enemy's earlier play killed the flier it needed) it fizzles back to the
+hand with nothing spent. `planCheck` runs the same checks for the client's
+preview and the CPU, counting units summoned earlier in the same plan.
+
+**Economy.** Energy: start 2, +3 a round, +1 per held shrine, max 12;
+cards cost 0–5. Actions: 2 a round; most cards take one, free cards (`ap: 0`:
+Multitask, Echo, War Council, Hollow Tithe, Hive Mind) none, and Multitask /
+Hive Mind add actions. Hand: draw up to 5 each round (max 8). Draft: 3
+choices a round (Foresight adds 2), the pick joins the discard pile.
+
+**Cards** are data: cost, actions, requirements (`{tag, n}`, `{units}`,
+`{shrines}`), an optional point target and a list of effects run in order
+(summon, order, status, hex, strike, heal, draw, energy, upgrade, reveal,
+echo, discount, sacrifice, …). 20 per race + 5 generic; starter decks of 10.
+Adding a card is one line in `cards.js` unless it needs a new effect op.
+
+**Units** have tags (capabilities: infantry, ranged, mounted, armored, siege,
+healer, caster, flying, stealth, beast, swarm, construct, spirit) and fixed
+rules, run every tick in id order: stunned units do nothing; healers heal the
+most wounded ally in range; a unit keeps its target while it is alive,
+visible and within sight + 2 tiles, switches to the nearest enemy in reach
+when its target is out of reach, else picks the nearest visible enemy within
+sight (units before keeps, ties by id); in range it attacks on its cooldown,
+otherwise it walks there; with no target it follows its order (advance, hold,
+fall back, rally, seize shrines). Melee ground units cannot hit fliers;
+stealthed and veiled units cannot be targeted. Damage = max(1, attack ×
+modifiers − armour); shields absorb first. Ground pathing: straight when the
+line is clear, else a cached 8-neighbour Dijkstra field per goal tile (forest
+costs double). Overlaps push apart deterministically.
+
+**Determinism.** Integer milli-tiles, `Math.trunc`, `Math.sqrt` on integers
+only, a seeded RNG in the state (also used by the CPU's choices and the
+draft); the server never runs the sim. A player who leaves is replaced by the
+CPU (the server injects a surrender).
+
+**Client.** An isometric view drawn with Batch2D: the ground in tile space
+under an affine iso transform (tiles become diamonds, radii ellipses), sprites
+painted with Canvas2D at start-up into one atlas and drawn upright, sorted by
+depth. The planning UI shows the hand with live "why not" reasons, the plan
+queue, the draft, map targeting with the effect radius, and the deck.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running

@@ -23,6 +23,7 @@ import (
 	jackyd "github.com/plainsight/slopframework/games/jackyd/server"
 	kartwheel "github.com/plainsight/slopframework/games/kartwheel/server"
 	thornwood "github.com/plainsight/slopframework/games/thornwood/server"
+	muster "github.com/plainsight/slopframework/games/muster/server"
 	wildbound "github.com/plainsight/slopframework/games/wildbound/server"
 	"github.com/plainsight/slopframework/identity"
 	"github.com/plainsight/slopframework/server/auth"
@@ -39,6 +40,7 @@ var games = map[string]func(game.Config) (*game.Server, error){
 	"jackyd":    jackyd.New,
 	"thornwood": thornwood.New,
 	"wildbound": wildbound.New,
+	"muster":    muster.New,
 }
 
 func main() {

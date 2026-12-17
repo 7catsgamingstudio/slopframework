@@ -46,18 +46,19 @@ load();
 id.me().catch(() => {});
 setInterval(refreshStatus, 10_000);
 
+let scroll = 0;
+let dragY = null;
+
 app.run(({ width, height }) => {
   bg.draw({ uTime: app.time });
   const b = app.batch;
-  const top = Math.max(24, height * 0.08);
-  // Panels are centred in the space below the header (title + subtitle).
-  const below = (top + 90) / 2;
-  b.text('Games', width / 2, top, { size: 44, weight: 800, align: 'center', color: '#ffffff' });
+  const p = app.input.pointer;
+  const top = Math.max(20, height * 0.05);
   const acc = id.account;
-  if (acc) b.text(`Signed in as ${acc.name}${acc.claimed ? '' : ' (guest)'}`, width / 2, top + 58, { size: 15, align: 'center', color: '#9aa3b8' });
 
   if (showAccount) {
-    ui.panel('account', { w: 400, title: 'Account', y: below }, () => {
+    b.text('Games', width / 2, top, { size: 44, weight: 800, align: 'center', color: '#ffffff' });
+    ui.panel('account', { w: 400, title: 'Account', y: (top + 90) / 2 }, () => {
       account.draw(ui);
       ui.separator();
       if (ui.button('Back') || ui.back()) showAccount = false;
@@ -65,26 +66,50 @@ app.run(({ width, height }) => {
     return;
   }
 
-  ui.panel('games', { w: Math.min(560, width - 24), y: below }, () => {
-    if (error) ui.label(error, { color: ui.theme.colors.danger });
-    if (!games.length && !error) ui.label('Loading…', { dim: true });
-    const b = ui.batch; // draw inside the panel (UI layer)
-    for (const g of games) {
-      const r = ui.alloc(104);
-      const c = g.color || '#4f7cff';
-      b.rect(r.x, r.y, 6, r.h, c, 3);
-      b.text(g.title || g.name, r.x + 20, r.y + 8, { size: 22, weight: 800, color: '#ffffff' });
-      b.text(g.description || '', r.x + 20, r.y + 40, { size: 14, color: '#aab2c5', maxWidth: r.w - 150 });
-      const online = g.status ? `${g.status.players} online` : 'offline';
-      b.text(`${g.players || ''} players · ${online}`, r.x + 20, r.y + 84, { size: 12, color: alpha(c, 0.9) });
-      const btn = { x: r.x + r.w - 110, y: r.y + 32, w: 110, h: 40 };
-      const p = app.input.pointer;
-      const hover = p.x >= btn.x && p.x < btn.x + btn.w && p.y >= btn.y && p.y < btn.y + btn.h;
-      b.rect(btn.x, btn.y, btn.w, btn.h, hover ? alpha(c, 1) : alpha(c, 0.8), 10);
-      b.text('Play', btn.x + btn.w / 2, btn.y + btn.h / 2, { size: 16, weight: 700, align: 'center', baseline: 'middle', color: '#ffffff' });
-      if (hover && p.released) location.href = `${g.name}/`;
-    }
-    ui.separator();
-    if (ui.button('Account')) showAccount = true;
+  // A grid of cards: as many columns as fit, scrolling when they overflow.
+  const pad = width < 560 ? 12 : 24, gap = 16;
+  const cols = Math.max(1, Math.min(4, Math.floor((width - pad * 2 + gap) / (300 + gap))));
+  const cw = Math.min(380, (width - pad * 2 - gap * (cols - 1)) / cols), ch = 196;
+  const gridW = cols * cw + (cols - 1) * gap;
+  const x0 = (width - gridW) / 2, y0 = top + 96;
+  const rows = Math.ceil(games.length / cols);
+  const contentH = rows * ch + Math.max(0, rows - 1) * gap;
+  const maxScroll = Math.max(0, y0 + contentH + pad - height);
+  if (p.pressed) p.downY = p.y;
+  scroll += p.wheel * 0.6;
+  if (p.pressed && p.type !== 'mouse') dragY = p.y;
+  if (dragY !== null) { if (p.down) { scroll += dragY - p.y; dragY = p.y; } else dragY = null; }
+  if (ui.input.pressed('ArrowDown')) scroll += 120;
+  if (ui.input.pressed('ArrowUp')) scroll -= 120;
+  scroll = Math.max(0, Math.min(maxScroll, scroll));
+
+  b.text('Games', x0, top - scroll, { size: 44, weight: 800, color: '#ffffff' });
+  b.text(acc ? `Signed in as ${acc.name}${acc.claimed ? '' : ' (guest)'}` : '', x0, top + 56 - scroll, { size: 15, color: '#9aa3b8' });
+  const accBtn = { x: x0 + gridW - 120, y: top + 8 - scroll, w: 120, h: 38 };
+  const over = (r) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
+  b.rect(accBtn.x, accBtn.y, accBtn.w, accBtn.h, over(accBtn) ? '#3a4466' : '#262d44', 10);
+  b.text('Account', accBtn.x + accBtn.w / 2, accBtn.y + accBtn.h / 2, { size: 15, weight: 700, align: 'center', baseline: 'middle', color: '#ffffff' });
+  if (over(accBtn) && p.released) showAccount = true;
+
+  if (error) b.text(error, x0, y0 - scroll, { size: 16, color: '#ff8a8a' });
+  else if (!games.length) b.text('Loading…', x0, y0 - scroll, { size: 16, color: '#9aa3b8' });
+  games.forEach((g, i) => {
+    const x = x0 + (i % cols) * (cw + gap), y = y0 + Math.floor(i / cols) * (ch + gap) - scroll;
+    if (y > height || y + ch < 0) return;
+    const c = g.color || '#4f7cff';
+    const card = { x, y, w: cw, h: ch };
+    const hover = over(card) && p.type === 'mouse';
+    b.rect(x, y + 4, cw, ch, '#00000066', 14);
+    b.rect(x, y, cw, ch, hover ? '#1a2034f4' : '#121726ee', 14);
+    b.rect(x, y, cw, 6, c, 3);
+    b.text(g.title || g.name, x + 18, y + 20, { size: 22, weight: 800, color: '#ffffff' });
+    b.text(g.description || '', x + 18, y + 54, { size: 13, color: '#aab2c5', maxWidth: cw - 36, lineHeight: 1.3 });
+    const online = g.status ? `${g.status.players} online` : 'offline';
+    b.text(`${g.players || ''} players · ${online}`, x + 18, y + ch - 30, { size: 12, color: alpha(c, 0.95) });
+    const btn = { x: x + cw - 96, y: y + ch - 46, w: 80, h: 34 };
+    b.rect(btn.x, btn.y, btn.w, btn.h, hover ? alpha(c, 1) : alpha(c, 0.8), 9);
+    b.text('Play', btn.x + btn.w / 2, btn.y + btn.h / 2, { size: 15, weight: 700, align: 'center', baseline: 'middle', color: '#ffffff' });
+    // A tap anywhere on the card opens it (not the end of a scroll drag).
+    if (over(card) && p.released && Math.abs((p.y - (p.downY ?? p.y))) < 8) location.href = `${g.name}/`;
   });
 });
