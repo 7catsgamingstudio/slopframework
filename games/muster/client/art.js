@@ -1,8 +1,8 @@
 // Muster art: every sprite is painted at start-up with Canvas2D (no image
-// files) into one atlas texture: 18 unit types in both team colours, the two
-// keeps, shrines, trees and rocks. Each entry has its rectangle and an anchor
+// files) into one atlas texture: every unit and building in both team
+// colours, mineral nodes, the aether geyser, trees and rocks. Each entry has its rectangle and an anchor
 // (the point that stands on the ground).
-import { UNIT_IDS, TEAM_COLORS } from './defs.js';
+import { UNIT_IDS, TEAM_COLORS, BUILDING_IDS, BUILDINGS } from './defs.js';
 
 const INK = '#1b1424';
 
@@ -42,6 +42,27 @@ function person(g, cx, foot, body, tabard, head = '#f0c8a0', helm = null) {
 }
 
 const PAINT = {
+  peasant(g, c) {
+    line(g, 40, 40, 52, 22, '#7a5530', 3); poly(g, [46, 20, 58, 22, 54, 26], '#b8c0cc');
+    person(g, 30, 58, '#9a7a50', c, '#f0c8a0', null);
+    g.beginPath(); g.arc(30, 25, 9, Math.PI, 0); g.fillStyle = '#d8c070'; g.fill(); g.lineWidth = 2; g.strokeStyle = INK; g.stroke();
+  },
+  drone(g, c) {
+    for (const x of [20, 28, 36, 44]) line(g, x, 50, x - 3, 58, INK, 3);
+    blob(g, 32, 46, 16, 10, '#7a6a3a');
+    blob(g, 32, 42, 11, 6, c, null);
+    blob(g, 47, 44, 6, 6, '#5a4a2a');
+    line(g, 50, 40, 56, 32, INK, 2); line(g, 48, 39, 50, 30, INK, 2);
+  },
+  acolyte(g, c) {
+    poly(g, [22, 58, 42, 58, 38, 28, 26, 28], '#4a4458');
+    box(g, 29, 32, 6, 22, c, null);
+    blob(g, 32, 24, 7, 7, '#d8d0e8');
+    g.beginPath(); g.arc(32, 22, 8, Math.PI * 0.9, Math.PI * 2.1); g.fillStyle = '#3a3448'; g.fill(); g.lineWidth = 2; g.strokeStyle = INK; g.stroke();
+    line(g, 42, 38, 46, 46, INK, 2);
+    g.save(); g.globalAlpha = 0.5; blob(g, 47, 49, 7, 7, '#ffe080', null); g.restore();
+    blob(g, 47, 49, 3, 3, '#fff4c0', INK, 1);
+  },
   pikeman(g, c) {
     line(g, 18, 58, 52, 4, '#7a5530', 3); line(g, 50, 4, 54, 0, '#d8dde8', 4);
     person(g, 32, 58, '#8a8f9a', c, '#f0c8a0', '#9aa3b0');
@@ -158,28 +179,110 @@ const PAINT = {
   },
 };
 
-function keep(g, c, ox, oy) {
-  // A square tower on a base (160x160 cell, ground at y=140).
-  const w = (x, y) => [ox + x, oy + y];
-  poly(g, [...w(20, 120), ...w(80, 150), ...w(140, 120), ...w(80, 92)], '#6a7a5a');
-  poly(g, [...w(40, 118), ...w(80, 138), ...w(80, 60), ...w(40, 44)], '#a8a29a');
-  poly(g, [...w(80, 138), ...w(120, 118), ...w(120, 44), ...w(80, 60)], '#8a847c');
-  for (let i = 0; i < 3; i++) {
-    box(g, ox + 44 + i * 12, oy + 34 + i * 5, 7, 10, '#a8a29a');
-    box(g, ox + 86 + i * 12, oy + 44 - i * 5, 7, 10, '#8a847c');
+// --- buildings ------------------------------------------------------------------------------------------
+// One painter per race; the type picks size, height and an emblem. Cell 128x128,
+// ground diamond centred at (64, 100), half-width 56 (the footprint radius).
+const RACE_STYLE = [
+  { wallL: '#c2b49a', wallR: '#9c8e76', roof: '#a8483a', roofD: '#7e3428', trim: '#6a4a2a' },  // Legion: stone and tile
+  { wallL: '#7a6a42', wallR: '#5e5030', roof: '#4f7a3a', roofD: '#3a5e2a', trim: '#c8e05a' },  // Brood: hide and moss
+  { wallL: '#5a5470', wallR: '#423c56', roof: '#2e2a3e', roofD: '#221e30', trim: '#b58aff' },  // Court: dusk stone
+];
+const EMBLEM = {
+  barracks: 'sword', pit: 'fang', forge: 'anvil', stable: 'shoe', den: 'eye', lantern: 'flame', chapel: 'sun', grove: 'leaf',
+  athenaeum: 'book', workshop: 'gear', thicket: 'thorn', gate: 'moon', aerie: 'wing', nest: 'wing', vault: 'gem',
+};
+function emblem(g, kind, x, y, col) {
+  g.save(); g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 2.5; g.lineCap = 'round';
+  const L = (a, b, c, d) => { g.beginPath(); g.moveTo(x + a, y + b); g.lineTo(x + c, y + d); g.stroke(); };
+  switch (kind) {
+    case 'sword': L(0, -8, 0, 7); L(-4, 3, 4, 3); break;
+    case 'fang': g.beginPath(); g.moveTo(x - 5, y - 6); g.lineTo(x + 5, y - 6); g.lineTo(x, y + 8); g.closePath(); g.fill(); break;
+    case 'anvil': g.fillRect(x - 6, y - 4, 12, 4); g.fillRect(x - 2, y, 4, 5); g.fillRect(x - 5, y + 5, 10, 2); break;
+    case 'shoe': g.beginPath(); g.arc(x, y, 6, Math.PI * 0.15, Math.PI * 1.85, true); g.stroke(); break;
+    case 'eye': g.beginPath(); g.ellipse(x, y, 7, 4, 0, 0, Math.PI * 2); g.stroke(); g.beginPath(); g.arc(x, y, 2, 0, 7); g.fill(); break;
+    case 'flame': g.beginPath(); g.moveTo(x, y - 8); g.quadraticCurveTo(x + 7, y + 2, x, y + 7); g.quadraticCurveTo(x - 7, y + 2, x, y - 8); g.fill(); break;
+    case 'sun': g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; L(Math.cos(a) * 5, Math.sin(a) * 5, Math.cos(a) * 8, Math.sin(a) * 8); } break;
+    case 'leaf': g.beginPath(); g.ellipse(x, y, 4, 8, 0.5, 0, Math.PI * 2); g.fill(); break;
+    case 'book': g.fillRect(x - 7, y - 5, 6, 10); g.fillRect(x + 1, y - 5, 6, 10); break;
+    case 'gear': g.beginPath(); g.arc(x, y, 5, 0, 7); g.stroke(); for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; L(Math.cos(a) * 5, Math.sin(a) * 5, Math.cos(a) * 8, Math.sin(a) * 8); } break;
+    case 'thorn': L(-6, 6, 6, -6); L(-2, 2, -6, -2); L(2, -2, 6, 2); break;
+    case 'moon': g.beginPath(); g.arc(x, y, 7, 0.6, Math.PI * 2 - 0.6); g.stroke(); break;
+    case 'wing': g.beginPath(); g.moveTo(x - 8, y + 4); g.quadraticCurveTo(x - 2, y - 10, x + 8, y - 6); g.quadraticCurveTo(x + 2, y - 2, x - 8, y + 4); g.fill(); break;
+    case 'gem': g.beginPath(); g.moveTo(x, y - 8); g.lineTo(x + 6, y); g.lineTo(x, y + 8); g.lineTo(x - 6, y); g.closePath(); g.fill(); break;
   }
-  poly(g, [...w(80, 120), ...w(96, 112), ...w(96, 92), ...w(80, 100)], '#3a2a20');
-  line(g, ox + 80, oy + 30, ox + 80, oy + 4, '#4a3a2a', 3);
-  poly(g, [...w(81, 5), ...w(106, 12), ...w(81, 19)], c);
-  g.fillStyle = shade(c, -0.3); g.fillRect(ox + 52, oy + 66, 16, 18);
-  g.fillStyle = c; g.fillRect(ox + 55, oy + 69, 10, 12);
+  g.restore();
 }
 
-function shrine(g, c, ox, oy) {
-  poly(g, [ox + 8, oy + 82, ox + 32, oy + 94, ox + 56, oy + 82, ox + 32, oy + 70], '#8a8a80');
-  poly(g, [ox + 22, oy + 82, ox + 42, oy + 82, ox + 38, oy + 30, ox + 26, oy + 30], '#b8b4a8');
-  g.save(); g.globalAlpha = 0.4; blob(g, ox + 32, oy + 20, 16, 16, c, null); g.restore();
-  poly(g, [ox + 32, oy + 4, ox + 40, oy + 20, ox + 32, oy + 34, ox + 24, oy + 20], c, '#ffffff', 1.5);
+/** An iso box: footprint half-width hw (half-height hw/2) at (cx, cy), wall height h; returns the roof corners. */
+function isoBox(g, cx, cy, hw, h, left, right) {
+  const hh = hw / 2;
+  poly(g, [cx - hw, cy, cx, cy + hh, cx, cy + hh - h, cx - hw, cy - h], left);
+  poly(g, [cx, cy + hh, cx + hw, cy, cx + hw, cy - h, cx, cy + hh - h], right);
+  return { l: [cx - hw, cy - h], f: [cx, cy + hh - h], r: [cx + hw, cy - h], b: [cx, cy - hh - h] };
+}
+
+function building(g, type, B, c, ox, oy) {
+  const st = RACE_STYLE[B.race], cx = ox + 64, cy = oy + 100;
+  const tower = B.tier === 9, hall = B.hall;
+  // Ground pad.
+  poly(g, [cx - 58, cy, cx, cy + 29, cx + 58, cy, cx, cy - 29], B.race === 1 ? '#5a4a2a' : '#7a7462', null);
+  if (tower) {
+    const t = isoBox(g, cx, cy - 4, 20, 64, st.wallL, st.wallR);
+    if (B.race === 0) poly(g, [t.l[0] - 4, t.l[1], t.f[0], t.f[1] + 4, t.r[0] + 4, t.r[1], cx, t.b[1] - 24], st.roof);
+    else if (B.race === 1) { blob(g, cx, t.b[1] + 4, 16, 12, st.roof); for (const dx of [-10, 0, 10]) poly(g, [cx + dx - 3, t.b[1] + 2, cx + dx, t.b[1] - 14, cx + dx + 3, t.b[1] + 2], '#e8e0b0'); }
+    else { poly(g, [cx - 8, t.b[1] + 14, cx, t.b[1] - 22, cx + 8, t.b[1] + 14], st.trim); }
+    blob(g, cx - 10, cy - 34, 3, 4, c, null); blob(g, cx + 10, cy - 34, 3, 4, c, null);
+    return;
+  }
+  const hw = hall ? 54 : 44, h = hall ? 40 : B.tier >= 3 ? 34 : 28;
+  if (B.race === 1) {
+    // A living mound.
+    blob(g, cx, cy - 10, hw, hw * 0.62, st.wallR);
+    blob(g, cx - 6, cy - 16, hw * 0.8, hw * 0.5, st.wallL, null);
+    blob(g, cx, cy - 28 - (hall ? 8 : 0), hw * 0.55, hw * 0.38, st.roof);
+    for (let i = 0; i < (hall ? 7 : 5); i++) {
+      const a = Math.PI * (0.15 + i * 0.7 / (hall ? 6 : 4)), x = cx - Math.cos(a) * hw * 0.85, y = cy - 18 - Math.sin(a) * hw * 0.45;
+      poly(g, [x - 3, y + 2, x - (cx - x) * 0.08, y - 12, x + 3, y + 2], '#e8e0b0', INK, 1.5);
+    }
+    blob(g, cx, cy - 2, 12, 8, '#2a2014');
+    for (const [dx, dy] of [[-22, -12], [20, -16], [0, -30]]) { g.save(); g.globalAlpha = 0.85; blob(g, cx + dx, cy + dy, 4, 3, c, null); g.restore(); }
+    if (EMBLEM[type]) emblem(g, EMBLEM[type], cx + 24, cy - 2, st.trim);
+    if (hall) { g.save(); g.globalAlpha = 0.6; blob(g, cx, cy - 46, 8, 8, '#c8f04a', null); g.restore(); }
+    return;
+  }
+  const t = isoBox(g, cx, cy - 4, hw, h, st.wallL, st.wallR);
+  if (B.race === 0) {
+    // Gabled tile roof.
+    const rh = hall ? 30 : 22;
+    poly(g, [t.l[0] - 3, t.l[1], t.f[0], t.f[1] + 2, cx - hw / 2, (t.l[1] + t.f[1]) / 2 - rh], st.roof);
+    poly(g, [t.f[0], t.f[1] + 2, t.r[0] + 3, t.r[1], cx + hw / 2, (t.r[1] + t.b[1]) / 2 - rh, cx - hw / 2, (t.l[1] + t.f[1]) / 2 - rh], st.roofD);
+    // Door and banner.
+    poly(g, [cx + 8, cy + 14, cx + 18, cy + 9, cx + 18, cy - 7, cx + 8, cy - 2], '#3a2a20');
+    box(g, cx - 30, cy - 26, 8, 14, c);
+    if (hall) { line(g, cx + hw / 2, (t.r[1] + t.b[1]) / 2 - rh, cx + hw / 2, (t.r[1] + t.b[1]) / 2 - rh - 26, st.trim, 3); poly(g, [cx + hw / 2 + 1, (t.r[1] + t.b[1]) / 2 - rh - 26, cx + hw / 2 + 20, (t.r[1] + t.b[1]) / 2 - rh - 21, cx + hw / 2 + 1, (t.r[1] + t.b[1]) / 2 - rh - 16], c); }
+  } else {
+    // Flat dark roof with a glowing crystal.
+    poly(g, [t.l[0], t.l[1], t.f[0], t.f[1], t.r[0], t.r[1], t.b[0], t.b[1]], st.roof);
+    const ch = hall ? 40 : 26;
+    g.save(); g.globalAlpha = 0.35; blob(g, cx, t.f[1] - hw / 2 - ch / 2, 16, 16, st.trim, null); g.restore();
+    poly(g, [cx, t.f[1] - hw / 2 - ch, cx + 9, t.f[1] - hw / 2 - ch / 2, cx, t.f[1] - hw / 2 + 4, cx - 9, t.f[1] - hw / 2 - ch / 2], st.trim, '#ffffff', 1.5);
+    box(g, cx - 34, cy - 24, 6, 16, c, null); box(g, cx + 26, cy - 24, 6, 16, c, null);
+    poly(g, [cx - 6, cy + 18, cx + 6, cy + 18, cx + 6, cy + 2, cx - 6, cy + 2], '#18141f');
+  }
+  if (EMBLEM[type]) emblem(g, EMBLEM[type], cx - hw / 2, cy - h / 2 - 2, B.race === 0 ? '#3a2a20' : st.trim);
+}
+
+function mineral(g, ox, oy, k) {
+  const cols = ['#5fd0e0', '#7ee6f0', '#3fa8c0'];
+  poly(g, [ox + 6, oy + 50, ox + 26, oy + 58, ox + 46, oy + 50, ox + 26, oy + 42], '#4a4a44', null);
+  const shards = [[14, 48, 10, 30], [26, 52, 12, 40 - k * 4], [38, 48, 9, 26 + k * 3], [20, 54, 7, 18], [33, 56, 7, 16]];
+  shards.forEach(([x, y, w, h], i) => poly(g, [ox + x - w / 2, oy + y, ox + x, oy + y - h, ox + x + w / 2, oy + y], cols[(i + k) % 3]));
+}
+function geyser(g, ox, oy) {
+  poly(g, [ox + 4, oy + 60, ox + 36, oy + 76, ox + 68, oy + 60, ox + 36, oy + 44], '#4a4458');
+  poly(g, [ox + 18, oy + 60, ox + 36, oy + 68, ox + 54, oy + 60, ox + 36, oy + 52], '#221a30');
+  g.save(); g.globalAlpha = 0.45; blob(g, ox + 36, oy + 40, 14, 22, '#c08aff', null); g.restore();
+  g.save(); g.globalAlpha = 0.7; blob(g, ox + 36, oy + 50, 7, 12, '#e8d0ff', null); g.restore();
 }
 
 function tree(g, ox, oy, k) {
@@ -194,16 +297,16 @@ function rock(g, ox, oy, k) {
 
 /**
  * Paint the atlas. Returns {canvas, sprites: {name: {x, y, w, h, ax, ay}}}.
- * Names: `${unit}_${team}`, keep_0/1, shrine_n (neutral) / shrine_0 / shrine_1, tree_0..2, rock_0..1.
+ * Names: `${unit}_${team}`, `${building}_${team}`, ore_0..2, gas, tree_0..2, rock_0..1.
  */
 export function paintAtlas() {
   const cv = document.createElement('canvas');
-  cv.width = 1024; cv.height = 512;
+  cv.width = 2048; cv.height = 1024;
   const g = /** @type {CanvasRenderingContext2D} */ (cv.getContext('2d'));
   const sprites = {};
   UNIT_IDS.forEach((u, i) => {
     for (let t = 0; t < 2; t++) {
-      const k = i * 2 + t, x = (k % 16) * 64, y = Math.floor(k / 16) * 64;
+      const k = i * 2 + t, x = (k % 32) * 64, y = Math.floor(k / 32) * 64;
       g.save(); g.translate(x, y);
       g.beginPath(); g.rect(0, 0, 64, 64); g.clip();
       PAINT[u](g, TEAM_COLORS[t]);
@@ -211,13 +314,20 @@ export function paintAtlas() {
       sprites[`${u}_${t}`] = { x, y, w: 64, h: 64, ax: 32, ay: 60 };
     }
   });
-  for (let t = 0; t < 2; t++) { keep(g, TEAM_COLORS[t], t * 160, 192); sprites[`keep_${t}`] = { x: t * 160, y: 192, w: 160, h: 160, ax: 80, ay: 135 }; }
-  ['#e8e8f0', TEAM_COLORS[0], TEAM_COLORS[1]].forEach((c, i) => {
-    shrine(g, c, 320 + i * 64, 192);
-    sprites[['shrine_n', 'shrine_0', 'shrine_1'][i]] = { x: 320 + i * 64, y: 192, w: 64, h: 96, ax: 32, ay: 84 };
+  BUILDING_IDS.forEach((id, i) => {
+    for (let t = 0; t < 2; t++) {
+      const k = i * 2 + t, x = (k % 16) * 128, y = 128 + Math.floor(k / 16) * 128;
+      g.save(); g.beginPath(); g.rect(x, y, 128, 128); g.clip();
+      building(g, id, BUILDINGS[id], TEAM_COLORS[t], x, y);
+      g.restore();
+      sprites[`${id}_${t}`] = { x, y, w: 128, h: 128, ax: 64, ay: 100 };
+    }
   });
-  for (let i = 0; i < 3; i++) { tree(g, 512 + i * 48, 192, i); sprites[`tree_${i}`] = { x: 512 + i * 48, y: 192, w: 48, h: 64, ax: 24, ay: 60 }; }
-  for (let i = 0; i < 2; i++) { rock(g, 656 + i * 48, 192, i); sprites[`rock_${i}`] = { x: 656 + i * 48, y: 192, w: 48, h: 40, ax: 24, ay: 32 }; }
+  const Y = 128 + 3 * 128;
+  for (let i = 0; i < 3; i++) { mineral(g, i * 56, Y, i); sprites[`ore_${i}`] = { x: i * 56, y: Y, w: 52, h: 64, ax: 26, ay: 50 }; }
+  geyser(g, 176, Y); sprites.gas = { x: 176, y: Y, w: 72, h: 80, ax: 36, ay: 60 };
+  for (let i = 0; i < 3; i++) { tree(g, 256 + i * 48, Y, i); sprites[`tree_${i}`] = { x: 256 + i * 48, y: Y, w: 48, h: 64, ax: 24, ay: 60 }; }
+  for (let i = 0; i < 2; i++) { rock(g, 400 + i * 48, Y, i); sprites[`rock_${i}`] = { x: 400 + i * 48, y: Y, w: 48, h: 40, ax: 24, ay: 32 }; }
   return { canvas: cv, sprites };
 }
 

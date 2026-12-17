@@ -635,44 +635,76 @@ cards from the luckiest seat. Bots pause 0.35–0.75 s between cards.
 
 ## Muster
 
-A deck-building autobattler on lockstep (`games/muster`; JS sim in
+Base building with a deck of orders, on lockstep (`games/muster`; JS sim in
 `client/sim.js`, data in `defs.js` and `cards.js`, CPU in `ai.js`).
 
 **Round.** A planning phase (the field is frozen; 30 s online, no limit in
-solo, or until both sides are ready), then a 20 s battle. 18 rounds; then the
-keep with more health (by %) wins. Each commander sends one `COMMIT` per
-planning phase: the ordered plays (hand index, optional map point) and a draft
-pick. Plans resolve alternately, one card per side, and the side that goes
-first swaps every round. A play is checked when it resolves; if it fails (say
-the enemy's earlier play killed the flier it needed) it fizzles back to the
-hand with nothing spent. `planCheck` runs the same checks for the client's
-preview and the CPU, counting units summoned earlier in the same plan.
+solo, or until both sides are ready), then a 20 s battle. Destroy every enemy
+building to win; after 30 rounds the side with more value left (units,
+buildings by health, banked resources) wins. Each commander sends one
+`COMMIT` per planning phase: the ordered plays (hand index, optional map
+point) and a draft pick. Plans resolve alternately, one card per side, and
+the side that goes first swaps every round. A play is checked when it
+resolves; if it fails (the enemy's earlier play killed what it needed, or
+built on the chosen site) it fizzles with nothing spent. `planCheck` runs the
+same checks for the client's preview and the CPU, tracking the ore, aether,
+actions, builders and sites that earlier plays in the plan use.
 
-**Economy.** Energy: start 2, +3 a round, +1 per held shrine, max 12;
-cards cost 0–5. Actions: 2 a round; most cards take one, free cards (`ap: 0`:
-Multitask, Echo, War Council, Hollow Tithe, Hive Mind) none, and Multitask /
-Hive Mind add actions. Hand: draw up to 5 each round (max 8). Draft: 3
-choices a round (Foresight adds 2), the pick joins the discard pile.
+**Map and economy.** A 40×28 map, point-symmetric: each side has a main on a
+cliff plateau with a ramp, a natural and a third, plus a shared centre base.
+Each base is a town-hall site with mineral nodes and (except the centre) an
+aether geyser. Sides start with a town hall, 6 workers and 250 ore. Workers
+are automatic: an idle worker takes the least busy mineral node (2 per node
+before it counts as saturated) at a base with a finished town hall, or a
+geyser (up to 3) once the side has 8 workers; it mines for 1.6 s, carries 5
+ore or 4 aether to the nearest finished town hall, and repeats. Workers do
+not block each other. Supply cap 80 units.
 
-**Cards** are data: cost, actions, requirements (`{tag, n}`, `{units}`,
-`{shrines}`), an optional point target and a list of effects run in order
-(summon, order, status, hex, strike, heal, draw, energy, upgrade, reveal,
-echo, discount, sacrifice, …). 20 per race + 5 generic; starter decks of 10.
-Adding a card is one line in `cards.js` unless it needs a new effect op.
+**Cards are orders.** Costs are paid when a card resolves; actions limit how
+many a round (3; free cards such as Multitask, Council, Echo take none, and
+Multitask/Hive Mind add more). A fresh hand of 6 each round (the rest goes to
+the discard pile); a draft pick of 3 choices joins the deck. Effects:
+`build` (target a site: open ground within 9 tiles of your buildings, clear of
+others and of town-hall sites; the nearest free worker walks there and
+raises it, its health rising with progress), `expand` (a free base: a town
+hall), `train` (queue units at the building type that trains them, spread
+over the least busy; one at a time per building, during battles), `workers`,
+`research` (permanent bonuses for current and future units), `order`
+(Attack towards a point then the nearest enemy building, or Defend),
+`status`, `hex`, `strike`, `heal`, `draw`, `actions`, `echo`, `draftMore`,
+`sacrifice`. Requirements: `{bldg}` (a finished building — the tech tree),
+`{tag, n}` (units with a capability on the field), `{units}`. Card costs
+come from what they build or train. 20 per race + 5 generic; starter decks
+of 12.
+
+**Tech.** Each race has a hall (trains workers, drop-off, a weak turret), a
+first production building, two tier-2 and two tier-3 buildings with
+prerequisites (e.g. Legion: Barracks → Stable, Chapel; Stable → Siege
+Workshop; Stable + Chapel → Gryphon Aerie) and a defensive tower. Each army
+unit is trained at exactly one building.
 
 **Units** have tags (capabilities: infantry, ranged, mounted, armored, siege,
-healer, caster, flying, stealth, beast, swarm, construct, spirit) and fixed
-rules, run every tick in id order: stunned units do nothing; healers heal the
-most wounded ally in range; a unit keeps its target while it is alive,
-visible and within sight + 2 tiles, switches to the nearest enemy in reach
-when its target is out of reach, else picks the nearest visible enemy within
-sight (units before keeps, ties by id); in range it attacks on its cooldown,
-otherwise it walks there; with no target it follows its order (advance, hold,
-fall back, rally, seize shrines). Melee ground units cannot hit fliers;
-stealthed and veiled units cannot be targeted. Damage = max(1, attack ×
-modifiers − armour); shields absorb first. Ground pathing: straight when the
-line is clear, else a cached 8-neighbour Dijkstra field per goal tile (forest
-costs double). Overlaps push apart deterministically.
+healer, caster, flying, stealth, beast, swarm, construct, spirit, worker) and
+fixed rules, run every tick in id order: stunned units do nothing; healers
+heal the most wounded ally in range; a unit keeps its target while it is
+alive, visible and within sight + 2 tiles, switches to the nearest enemy in
+reach when its target is out of reach, else picks the nearest visible enemy
+within sight — units before buildings, ties by id; defenders also answer
+enemies within 6 tiles of their buildings; in range it attacks on its
+cooldown, otherwise it walks there; with no target it follows the army order
+(Defend: gather in front of the town hall nearest the centre; Attack: the
+point, then the nearest enemy building). Melee ground units cannot hit
+fliers; stealthed and veiled units cannot be targeted. Damage = max(1,
+attack × modifiers − armour); shields absorb first. Ground pathing: straight
+when the line is clear, else a cached 8-neighbour Dijkstra field per goal
+tile (forest costs double). Overlaps push apart deterministically; buildings
+and resources do not move.
+
+**CPU.** A build-order heuristic over the hand: workers until about 14 per
+hall, the first production building, tech after a few rounds, expansions
+when rich, units when affordable, an attack when clearly stronger (or late),
+tactics on clumps; drafts favour cards whose buildings it owns. It runs in
+the sim on the shared RNG, so it decides the same on every client.
 
 **Determinism.** Integer milli-tiles, `Math.trunc`, `Math.sqrt` on integers
 only, a seeded RNG in the state (also used by the CPU's choices and the
@@ -681,9 +713,13 @@ CPU (the server injects a surrender).
 
 **Client.** An isometric view drawn with Batch2D: the ground in tile space
 under an affine iso transform (tiles become diamonds, radii ellipses), sprites
-painted with Canvas2D at start-up into one atlas and drawn upright, sorted by
-depth. The planning UI shows the hand with live "why not" reasons, the plan
-queue, the draft, map targeting with the effect radius, and the deck.
+painted with Canvas2D at start-up into one atlas (every unit and building in
+both team colours, minerals, geysers, scenery) and drawn upright, sorted by
+depth; construction sites fade in with a progress bar, production shows a
+queue bar. The planning UI shows ore, aether, supply and actions, the hand
+with live "why not" reasons, the plan queue with costs, the draft, map
+targeting (a footprint ring for buildings, free bases for Expand, the effect
+radius for tactics), building tooltips (queue, what it unlocks) and the deck.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running

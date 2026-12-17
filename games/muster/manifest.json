@@ -1,7 +1,7 @@
 {
   "name": "muster",
   "title": "Muster",
-  "description": "Deck-building autobattler on an isometric field: three races, 65 cards. Your army fights by itself; every 20 seconds it freezes and you play cards — summons, orders, tactics — to command it.",
+  "description": "StarCraft-style base building where cards are your orders: build structures, train units through a tech tree, expand, attack. Workers mine and armies fight on their own; every 20 seconds you plan. Three races, 65 cards.",
   "players": "1-2",
   "port": 8208,
   "color": "#e0ac3c"

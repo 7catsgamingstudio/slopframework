@@ -1,216 +1,168 @@
-// Muster cards: 20 per race and 5 generic, as data. A card has an energy cost,
-// an action cost (ap, default 1), optional requirements (req) checked against
-// your army when it resolves, an optional map target, and a list of effects
-// (fx) run in order by the sim (sim.js applyEffect).
+// Muster cards: the orders a commander can give. 20 per race and 5 generic,
+// as data. Nothing appears from thin air: building cards send a worker to
+// raise a structure, training cards queue units at a building (which takes
+// time during the battle), and both are paid for with the ore and aether your
+// workers mine. A card also takes an action (ap, default 1); you have 3 a
+// round, and free cards (ap 0) take none.
 //
-// Requirements:
-//   {tag, n}     you field at least n living units with that tag
-//   {units: n}   you field at least n units
-//   {shrines: n} you hold at least n shrines
-// A card whose requirement fails when it resolves fizzles: it goes back to
-// your hand and its energy and action are refunded.
+// Requirements (req), checked when the card resolves:
+//   {bldg}       you have that building finished (tech prerequisites)
+//   {tag, n}     you field at least n units with that capability
+//   {units: n}   you field at least n army units
+// A card that fails when it resolves fizzles: it goes back to your hand and
+// nothing is spent.
+//
+// Targets: 'site' (where to build: open ground near your buildings),
+// 'base' (a free base for a new town hall), 'point' (anywhere on the map).
 //
 // Effects (op):
-//   summon {unit, n, at?: 'point'}      units appear at your keep (or at the target, near your army)
-//   order {order, tag?}                 orders for your units (and, with no tag, for new ones too)
-//   status {s, dur, tag?, amt?}         a status on your units (shield: amt absorbs damage)
-//   hex {s, dur, radius?}               a status on enemy units near the target (or all)
-//   strike {dmg, radius}                damage to enemy units near the target (ignores armour)
-//   heal {pct, tag?}                    heal your units by % of their health
-//   draw {n}, energy {n}, energyNext {n}, actions {n}
-//   repair {n}, tithe {n}               heal / damage your keep
-//   upgrade {tag?, atk?, armor?, hp?}   permanent, for current and future units
-//   reveal {dur}                        enemy stealth and veils fail
-//   echo                                the next card you play resolves twice
-//   discount {n}                        your next unit card costs n less
-//   sacrifice {tag, n, energy}          your n weakest units with the tag perish; gain energy each
-//   restealth {tag?}                    your stealth units vanish again
-//   draftMore {n}                       more draft choices next round
+//   build {bldg}             a worker walks to the site and raises the building
+//   expand                   a worker raises a town hall at the chosen free base
+//   train {unit, n}          queue units at the building that trains them
+//   workers {n}              queue workers at your town halls
+//   research {tag?, atk?, armor?, hp?}   permanent, for current and future units
+//   order {order}            army orders: attack (towards the target), defend, fall back, hold
+//   status {s, dur, tag?, amt?}          a status on your units (shield: amt absorbs)
+//   hex {s, dur, radius}     a status on enemy units near the target
+//   strike {dmg, radius}     damage to enemy units near the target (ignores armour)
+//   heal {pct, tag?}         heal your units by % of their health
+//   draw {n}, actions {n}, echo, draftMore {n}
+//   sacrifice {tag, n, ore}  your n weakest units with the tag are recycled for ore
 
-import { ORDERS } from './defs.js';
+import { ORDERS, UNITS, BUILDINGS } from './defs.js';
 
 const O = ORDERS;
 let cardIdx = 0;
-const C = (o) => Object.freeze({ idx: cardIdx++, ap: 1, req: [], target: 'none', type: 'tactic', ...o });
+/** Fill in the ore/aether cost from what the card builds or trains (unless given). */
+function C(o) {
+  let ore = 0, aether = 0;
+  for (const f of o.fx) {
+    if (f.op === 'train') { ore += UNITS[f.unit].ore * f.n; aether += UNITS[f.unit].aether * f.n; }
+    if (f.op === 'workers') ore += 50 * f.n;
+    if (f.op === 'build') { ore += BUILDINGS[f.bldg].ore; aether += BUILDINGS[f.bldg].aether; }
+    if (f.op === 'expand') ore += 400;
+  }
+  return Object.freeze({ idx: cardIdx++, ap: 1, req: [], target: 'none', type: 'tactic', ore, aether, ...o });
+}
+const build = (race, id, bldg, text) => C({ id, race, type: 'build', name: `Build ${BUILDINGS[bldg].name}`, target: 'site',
+  req: BUILDINGS[bldg].req.map((b) => ({ bldg: b })), fx: [{ op: 'build', bldg }], text });
+const train = (race, id, name, list, text, extra = {}) => C({ id, race, type: 'train', name,
+  req: [...new Set(list.map(([u]) => UNITS[u].at))].map((b) => ({ bldg: b })), fx: list.map(([unit, n]) => ({ op: 'train', unit, n })), text, ...extra });
 
 export const CARDS = [
   // ---------------------------------------------------------------- Ironbound Legion (race 0)
-  C({ id: 'levy', race: 0, type: 'unit', name: 'Militia Levy', cost: 1, fx: [{ op: 'summon', unit: 'pikeman', n: 1 }, { op: 'summon', unit: 'crossbow', n: 1 }],
-    text: 'Summon a Pikeman and a Crossbowman.' }),
-  C({ id: 'pikes', race: 0, type: 'unit', name: 'Muster Pikemen', cost: 2, fx: [{ op: 'summon', unit: 'pikeman', n: 3 }],
-    text: 'Summon 3 Pikemen. Double damage against mounted units.' }),
-  C({ id: 'xbows', race: 0, type: 'unit', name: 'Crossbow Line', cost: 2, fx: [{ op: 'summon', unit: 'crossbow', n: 2 }],
-    text: 'Summon 2 Crossbowmen. Ranged; can shoot fliers.' }),
-  C({ id: 'knights', race: 0, type: 'unit', name: 'Knightly Oath', cost: 3, fx: [{ op: 'summon', unit: 'knight', n: 2 }],
-    text: 'Summon 2 Knights: fast, armored, mounted.' }),
-  C({ id: 'trebuchet', race: 0, type: 'unit', name: 'Raise Trebuchet', cost: 4, fx: [{ op: 'summon', unit: 'trebuchet', n: 1 }],
-    text: 'Summon a Trebuchet: long range splash, triple damage to keeps. Cannot hit fliers.' }),
-  C({ id: 'chaplain', race: 0, type: 'unit', name: 'Field Chaplain', cost: 2, fx: [{ op: 'summon', unit: 'chaplain', n: 1 }],
-    text: 'Summon a Chaplain who heals the most wounded ally in range.' }),
-  C({ id: 'gryphons', race: 0, type: 'unit', name: 'Gryphon Eyrie', cost: 4, fx: [{ op: 'summon', unit: 'gryphon', n: 2 }],
-    text: 'Summon 2 Gryphon Riders: flying, mounted. Only ranged units and fliers can hit them.' }),
-  C({ id: 'shieldwall', race: 0, name: 'Shield Wall', cost: 1, req: [{ tag: 'infantry', n: 3 }],
-    fx: [{ op: 'status', s: 'shield', amt: 40, dur: 10, tag: 'infantry' }, { op: 'order', order: O.HOLD, tag: 'infantry' }],
-    text: 'Your infantry hold their ground and gain a 40 shield for 10s.' }),
-  C({ id: 'lance', race: 0, name: 'Lance Charge', cost: 2, req: [{ tag: 'mounted', n: 1 }],
-    fx: [{ op: 'status', s: 'haste', dur: 6, tag: 'mounted' }, { op: 'status', s: 'rage', dur: 6, tag: 'mounted' }, { op: 'order', order: O.ADVANCE, tag: 'mounted' }],
-    text: 'Mounted units advance with Haste and Rage for 6s.' }),
-  C({ id: 'bombard', race: 0, name: 'Bombardment', cost: 3, target: 'point', req: [{ tag: 'siege', n: 1 }],
-    fx: [{ op: 'strike', dmg: 80, radius: 2 }],
-    text: 'Your siege engines shell an area: 80 damage to enemies within 2 tiles.' }),
-  C({ id: 'volley', race: 0, name: 'Volley', cost: 2, target: 'point', req: [{ tag: 'ranged', n: 2 }],
-    fx: [{ op: 'strike', dmg: 40, radius: 2.5 }],
-    text: 'Your archers loose together: 40 damage to enemies within 2.5 tiles.' }),
-  C({ id: 'mending', race: 0, name: 'Prayer of Mending', cost: 2, req: [{ tag: 'healer', n: 1 }],
-    fx: [{ op: 'heal', pct: 35 }],
-    text: 'Heal all your units by 35% of their health.' }),
-  C({ id: 'raid', race: 0, name: 'Gryphon Raid', cost: 2, req: [{ tag: 'flying', n: 1 }],
-    fx: [{ op: 'status', s: 'hunt', dur: 12, tag: 'flying' }, { op: 'status', s: 'rage', dur: 6, tag: 'flying' }],
-    text: 'Your fliers hunt the enemy back line (ranged, casters, siege) anywhere on the field for 12s.' }),
-  C({ id: 'drill', race: 0, name: 'Drill Sergeant', cost: 2, fx: [{ op: 'upgrade', tag: 'infantry', atk: 3 }],
-    text: 'Permanent: your infantry deal +3 damage.' }),
-  C({ id: 'plate', race: 0, name: 'Forge Plate', cost: 3, fx: [{ op: 'upgrade', armor: 1 }],
-    text: 'Permanent: all your units gain +1 armor.' }),
-  C({ id: 'holdline', race: 0, type: 'order', name: 'Hold the Line', cost: 0, fx: [{ op: 'order', order: O.HOLD }, { op: 'draw', n: 1 }],
-    text: 'All units hold their position. Draw a card.' }),
-  C({ id: 'banner', race: 0, type: 'order', name: 'Rally Banner', cost: 1, target: 'point',
-    fx: [{ op: 'order', order: O.RALLY }, { op: 'status', s: 'rage', dur: 5 }],
-    text: 'All units rally to the banner and gain Rage for 5s.' }),
-  C({ id: 'council', race: 0, type: 'meta', name: 'War Council', cost: 0, ap: 0, fx: [{ op: 'discount', n: 2 }],
-    text: 'Free action. Your next unit card this round costs 2 less.' }),
-  C({ id: 'requisition', race: 0, type: 'meta', name: 'Requisition', cost: 0, fx: [{ op: 'energyNext', n: 3 }],
-    text: 'Gain 3 energy next round.' }),
-  C({ id: 'masonry', race: 0, name: 'Mortar and Stone', cost: 2, fx: [{ op: 'repair', n: 400 }],
-    text: 'Repair your keep by 400.' }),
+  build(0, 'b_barracks', 'barracks', 'Trains Pikemen and Crossbowmen. Unlocks the Stable, Chapel and Watchtower.'),
+  build(0, 'b_stable', 'stable', 'Trains Knights. Needs a Barracks. Unlocks the Siege Workshop.'),
+  build(0, 'b_chapel', 'chapel', 'Trains Chaplains. Needs a Barracks.'),
+  build(0, 'b_workshop', 'workshop', 'Trains Trebuchets. Needs a Stable.'),
+  build(0, 'b_aerie', 'aerie', 'Trains Gryphon Riders. Needs a Stable and a Chapel.'),
+  build(0, 'b_watchtower', 'watchtower', 'A tower that shoots ground and air within 6 tiles.'),
+  train(0, 'pikes', 'Levy Pikemen', [['pikeman', 3]], '3 Pikemen. Double damage against mounted units.'),
+  train(0, 'xbows', 'Crossbow Company', [['crossbow', 3]], '3 Crossbowmen. Ranged; they shoot fliers.'),
+  train(0, 'combined', 'Combined Arms', [['pikeman', 2], ['crossbow', 2]], '2 Pikemen and 2 Crossbowmen.'),
+  train(0, 'knights', 'Knightly Oath', [['knight', 2]], '2 Knights: fast, armoured, mounted.'),
+  train(0, 'chaplains', 'Ordain Chaplains', [['chaplain', 2]], '2 Chaplains, who heal the most wounded ally in range.'),
+  train(0, 'trebuchet', 'Siege Train', [['trebuchet', 1]], 'A Trebuchet: long-range splash, heavy damage to buildings. Cannot hit fliers.'),
+  train(0, 'gryphons', 'Gryphon Wing', [['gryphon', 2]], '2 Gryphon Riders: flying cavalry.'),
+  C({ id: 'drill', race: 0, type: 'research', name: 'Drill Regimen', ore: 100, aether: 50, req: [{ bldg: 'barracks' }], fx: [{ op: 'research', tag: 'infantry', atk: 3 }],
+    text: 'Research: your infantry deal +3 damage for the rest of the match.' }),
+  C({ id: 'plate', race: 0, type: 'research', name: 'Forge Plate', ore: 150, aether: 100, req: [{ bldg: 'stable' }], fx: [{ op: 'research', armor: 1 }],
+    text: 'Research: all your units gain +1 armour.' }),
+  C({ id: 'shieldwall', race: 0, name: 'Shield Wall', ore: 25, req: [{ tag: 'infantry', n: 4 }],
+    fx: [{ op: 'status', s: 'shield', amt: 40, dur: 10, tag: 'infantry' }], text: 'Your infantry raise shields: 40 damage absorbed each, for 10s.' }),
+  C({ id: 'volley', race: 0, name: 'Volley', aether: 25, target: 'point', req: [{ tag: 'ranged', n: 3 }],
+    fx: [{ op: 'strike', dmg: 40, radius: 2.5 }], text: 'Your archers loose together: 40 damage to enemies within 2.5 tiles of the target.' }),
+  C({ id: 'bombard', race: 0, name: 'Bombardment', aether: 50, target: 'point', req: [{ tag: 'siege', n: 1 }],
+    fx: [{ op: 'strike', dmg: 80, radius: 2 }], text: 'Your siege engines shell an area: 80 damage within 2 tiles.' }),
+  C({ id: 'council', race: 0, type: 'meta', name: 'War Council', ap: 0, fx: [{ op: 'draw', n: 2 }],
+    text: 'Free. Draw 2 cards.' }),
+  C({ id: 'overtime', race: 0, type: 'meta', name: 'Overtime', fx: [{ op: 'status', s: 'haste', dur: 20, tag: 'worker' }],
+    text: 'Your workers work faster for this whole battle (+50% mining).' }),
 
   // ---------------------------------------------------------------- Verdant Brood (race 1)
-  C({ id: 'brood', race: 1, type: 'unit', name: 'Thornling Brood', cost: 1, fx: [{ op: 'summon', unit: 'thornling', n: 3 }],
-    text: 'Summon 3 Thornlings: fast, weak swarm.' }),
-  C({ id: 'spitters', race: 1, type: 'unit', name: 'Spitter Nest', cost: 2, fx: [{ op: 'summon', unit: 'spitter', n: 2 }],
-    text: 'Summon 2 Spitters. Ranged; can hit fliers.' }),
-  C({ id: 'hulk', race: 1, type: 'unit', name: 'Bramblehulk', cost: 3, fx: [{ op: 'summon', unit: 'bramblehulk', n: 1 }],
-    text: 'Summon a Bramblehulk: huge, armored, hurts whatever strikes it in melee.' }),
-  C({ id: 'stalkers', race: 1, type: 'unit', name: 'Stalker Pack', cost: 3, fx: [{ op: 'summon', unit: 'stalker', n: 2 }],
-    text: 'Summon 2 Stalkers. Stealthed until they strike; hide again after 4s out of combat.' }),
-  C({ id: 'shaman', race: 1, type: 'unit', name: 'Root Shaman', cost: 2, fx: [{ op: 'summon', unit: 'shaman', n: 1 }],
-    text: 'Summon a Root Shaman who heals the most wounded ally in range.' }),
-  C({ id: 'hive', race: 1, type: 'unit', name: 'Wasp Hive', cost: 2, fx: [{ op: 'summon', unit: 'wasps', n: 3 }],
-    text: 'Summon 3 Wasp Clouds: flying swarm.' }),
-  C({ id: 'swarm', race: 1, type: 'unit', name: 'Endless Swarm', cost: 4, fx: [{ op: 'summon', unit: 'thornling', n: 5 }, { op: 'summon', unit: 'wasps', n: 2 }],
-    text: 'Summon 5 Thornlings and 2 Wasp Clouds.' }),
-  C({ id: 'tunnel', race: 1, type: 'unit', name: 'Tunnel Ambush', cost: 3, target: 'point', req: [{ units: 1 }],
-    fx: [{ op: 'summon', unit: 'stalker', n: 2, at: 'point' }],
-    text: 'Summon 2 Stalkers at the target, within 4 tiles of your units, keep or shrines.' }),
-  C({ id: 'frenzy', race: 1, name: 'Frenzy', cost: 2, req: [{ tag: 'swarm', n: 4 }],
-    fx: [{ op: 'status', s: 'rage', dur: 6, tag: 'swarm' }, { op: 'status', s: 'haste', dur: 6, tag: 'swarm' }],
-    text: 'Your swarm gains Rage and Haste for 6s.' }),
-  C({ id: 'ambush', race: 1, name: 'Lie in Wait', cost: 1, req: [{ tag: 'stealth', n: 1 }],
-    fx: [{ op: 'restealth', tag: 'stealth' }, { op: 'status', s: 'rage', dur: 8, tag: 'stealth' }],
-    text: 'Your stealth units vanish again and gain Rage for 8s.' }),
-  C({ id: 'entangle', race: 1, name: 'Entangle', cost: 2, target: 'point', req: [{ tag: 'caster', n: 1 }],
-    fx: [{ op: 'hex', s: 'stun', dur: 3, radius: 2.5 }],
-    text: 'Roots seize enemies within 2.5 tiles: stunned for 3s.' }),
-  C({ id: 'acid', race: 1, name: 'Acid Rain', cost: 3, target: 'point', req: [{ tag: 'ranged', n: 2 }],
-    fx: [{ op: 'hex', s: 'burn', dur: 6, radius: 2.5 }, { op: 'strike', dmg: 15, radius: 2.5 }],
-    text: 'Your spitters drench an area: 15 damage and Burning for 6s within 2.5 tiles.' }),
-  C({ id: 'regrowth', race: 1, name: 'Regrowth', cost: 1, req: [{ tag: 'healer', n: 1 }],
-    fx: [{ op: 'heal', pct: 30 }],
-    text: 'Heal all your units by 30% of their health.' }),
-  C({ id: 'hide', race: 1, name: 'Thick Hide', cost: 2, fx: [{ op: 'upgrade', tag: 'beast', armor: 1, hp: 15 }],
-    text: 'Permanent: your beasts gain +1 armor and +15 health.' }),
-  C({ id: 'scent', race: 1, type: 'order', name: 'Bloodscent', cost: 1, req: [{ tag: 'beast', n: 3 }],
-    fx: [{ op: 'order', order: O.ADVANCE }, { op: 'status', s: 'haste', dur: 5, tag: 'beast' }],
-    text: 'Everything advances; beasts gain Haste for 5s.' }),
-  C({ id: 'hivemind', race: 1, type: 'meta', name: 'Hive Mind', cost: 0, ap: 0, req: [{ tag: 'swarm', n: 6 }],
-    fx: [{ op: 'actions', n: 1 }, { op: 'draw', n: 1 }],
-    text: 'Free action. +1 action and draw a card.' }),
-  C({ id: 'devour', race: 1, type: 'meta', name: 'Devour the Weak', cost: 0, req: [{ tag: 'swarm', n: 3 }],
-    fx: [{ op: 'sacrifice', tag: 'swarm', n: 3, energy: 1 }],
-    text: 'Your 3 weakest swarm units perish: gain 1 energy for each.' }),
-  C({ id: 'growth', race: 1, type: 'meta', name: 'Wild Growth', cost: 1, fx: [{ op: 'energyNext', n: 2 }, { op: 'draw', n: 1 }],
-    text: 'Gain 2 energy next round. Draw a card.' }),
-  C({ id: 'trail', race: 1, type: 'order', name: 'Pheromone Trail', cost: 1, target: 'point',
-    fx: [{ op: 'order', order: O.RALLY }, { op: 'status', s: 'haste', dur: 4 }],
-    text: 'All units rally to the target with Haste for 4s.' }),
-  C({ id: 'roar', race: 1, name: 'Primal Roar', cost: 3, target: 'point', req: [{ tag: 'armored', n: 1 }],
-    fx: [{ op: 'hex', s: 'stun', dur: 1.5, radius: 3 }, { op: 'status', s: 'rage', dur: 6, tag: 'beast' }],
-    text: 'Stun enemies within 3 tiles for 1.5s; your beasts gain Rage for 6s.' }),
+  build(1, 'b_pit', 'pit', 'Spawns Thornlings and Spitters. Unlocks the Den, the Grove and the Thorn Spire.'),
+  build(1, 'b_den', 'den', 'Spawns Stalkers. Needs a Spawning Pit. Unlocks the Bramble Thicket.'),
+  build(1, 'b_grove', 'grove', 'Spawns Root Shamans. Needs a Spawning Pit. Unlocks the Wasp Nest.'),
+  build(1, 'b_thicket', 'thicket', 'Grows Bramblehulks. Needs a Stalker Den.'),
+  build(1, 'b_nest', 'nest', 'Hatches Wasp Clouds. Needs a Root Grove.'),
+  build(1, 'b_spire', 'spire', 'A spine tower that shoots ground and air within 6 tiles.'),
+  train(1, 'brood', 'Thornling Brood', [['thornling', 4]], '4 Thornlings: cheap, fast swarm.'),
+  train(1, 'spitters', 'Spitter Clutch', [['spitter', 3]], '3 Spitters. Ranged; they hit fliers.'),
+  train(1, 'swarm', 'Endless Swarm', [['thornling', 6], ['spitter', 2]], '6 Thornlings and 2 Spitters.'),
+  train(1, 'stalkers', 'Stalker Pack', [['stalker', 2]], '2 Stalkers: stealthed until they strike; hide again after 4s.'),
+  train(1, 'shamans', 'Root Shamans', [['shaman', 2]], '2 Root Shamans, who heal the most wounded ally in range.'),
+  train(1, 'hulk', 'Bramblehulk', [['bramblehulk', 1]], 'A Bramblehulk: huge and armoured; hurts what strikes it in melee.'),
+  train(1, 'hive', 'Wasp Hive', [['wasps', 3]], '3 Wasp Clouds: a flying swarm.'),
+  C({ id: 'glands', race: 1, type: 'research', name: 'Adrenal Glands', ore: 100, aether: 50, req: [{ bldg: 'pit' }], fx: [{ op: 'research', tag: 'swarm', atk: 2 }],
+    text: 'Research: your swarm deals +2 damage for the rest of the match.' }),
+  C({ id: 'hide', race: 1, type: 'research', name: 'Thick Hide', ore: 150, aether: 100, req: [{ bldg: 'den' }], fx: [{ op: 'research', tag: 'beast', armor: 1, hp: 15 }],
+    text: 'Research: your beasts gain +1 armour and +15 health.' }),
+  C({ id: 'frenzy', race: 1, name: 'Frenzy', ore: 25, req: [{ tag: 'swarm', n: 6 }],
+    fx: [{ op: 'status', s: 'rage', dur: 6, tag: 'swarm' }, { op: 'status', s: 'haste', dur: 6, tag: 'swarm' }], text: 'Your swarm gains Rage and Haste for 6s.' }),
+  C({ id: 'entangle', race: 1, name: 'Entangle', aether: 50, target: 'point', req: [{ tag: 'caster', n: 1 }],
+    fx: [{ op: 'hex', s: 'stun', dur: 3, radius: 2.5 }], text: 'Your shamans root enemies within 2.5 tiles: stunned for 3s.' }),
+  C({ id: 'acid', race: 1, name: 'Acid Rain', aether: 50, target: 'point', req: [{ tag: 'ranged', n: 3 }],
+    fx: [{ op: 'hex', s: 'burn', dur: 6, radius: 2.5 }, { op: 'strike', dmg: 15, radius: 2.5 }], text: 'Your spitters drench an area: 15 damage and Burning for 6s within 2.5 tiles.' }),
+  C({ id: 'hivemind', race: 1, type: 'meta', name: 'Hive Mind', ap: 0, req: [{ tag: 'swarm', n: 8 }],
+    fx: [{ op: 'actions', n: 1 }, { op: 'draw', n: 1 }], text: 'Free. +1 action and draw a card.' }),
+  C({ id: 'devour', race: 1, type: 'meta', name: 'Devour the Weak', ap: 0, req: [{ tag: 'swarm', n: 4 }],
+    fx: [{ op: 'sacrifice', tag: 'swarm', n: 4, ore: 40 }], text: 'Free. Your 4 weakest swarm units are recycled: +40 ore each.' }),
 
   // ---------------------------------------------------------------- Hollow Court (race 2)
-  C({ id: 'husks', race: 2, type: 'unit', name: 'Husk Cohort', cost: 2, fx: [{ op: 'summon', unit: 'husk', n: 3 }],
-    text: 'Summon 3 Husks: sturdy stone infantry.' }),
-  C({ id: 'wisps', race: 2, type: 'unit', name: 'Lantern Wisps', cost: 2, fx: [{ op: 'summon', unit: 'wisp', n: 2 }],
-    text: 'Summon 2 Lantern Wisps: flying casters that shoot.' }),
-  C({ id: 'sentinel', race: 2, type: 'unit', name: 'Sentinel', cost: 3, fx: [{ op: 'summon', unit: 'sentinel', n: 1 }],
-    text: 'Summon a Sentinel: armored ranged construct.' }),
-  C({ id: 'shades', race: 2, type: 'unit', name: 'Shade Pair', cost: 3, fx: [{ op: 'summon', unit: 'shade', n: 2 }],
-    text: 'Summon 2 Shades: stealthed assassins.' }),
-  C({ id: 'arcanist', race: 2, type: 'unit', name: 'Arcanist', cost: 2, fx: [{ op: 'summon', unit: 'arcanist', n: 1 }],
-    text: 'Summon an Arcanist: long range splash caster.' }),
-  C({ id: 'colossus', race: 2, type: 'unit', name: 'Waken Colossus', cost: 5, fx: [{ op: 'summon', unit: 'colossus', n: 1 }],
-    text: 'Summon a Colossus: slow, enormous, double damage to keeps.' }),
-  C({ id: 'reassemble', race: 2, type: 'unit', name: 'Reassemble', cost: 2, req: [{ tag: 'construct', n: 1 }],
-    fx: [{ op: 'summon', unit: 'husk', n: 2 }, { op: 'heal', pct: 20, tag: 'construct' }],
-    text: 'Summon 2 Husks; your constructs heal 20%.' }),
-  C({ id: 'barrage', race: 2, name: 'Arcane Barrage', cost: 3, target: 'point', req: [{ tag: 'caster', n: 2 }],
-    fx: [{ op: 'strike', dmg: 70, radius: 2 }],
-    text: '70 damage to enemies within 2 tiles.' }),
-  C({ id: 'veil', race: 2, name: 'Veil of Dusk', cost: 2, fx: [{ op: 'status', s: 'veil', dur: 4 }],
-    text: 'All your units are veiled for 4s: enemies cannot target them.' }),
-  C({ id: 'phase', race: 2, name: 'Phase Step', cost: 1, req: [{ tag: 'stealth', n: 1 }],
-    fx: [{ op: 'restealth', tag: 'stealth' }, { op: 'status', s: 'haste', dur: 6, tag: 'stealth' }, { op: 'status', s: 'rage', dur: 6, tag: 'stealth' }],
-    text: 'Your stealth units vanish again and gain Haste and Rage for 6s.' }),
-  C({ id: 'ward', race: 2, name: 'Warding Glyphs', cost: 2, req: [{ tag: 'construct', n: 2 }],
-    fx: [{ op: 'status', s: 'shield', amt: 60, dur: 8 }],
-    text: 'All your units gain a 60 shield for 8s.' }),
-  C({ id: 'siphon', race: 2, name: 'Siphon', cost: 2, target: 'point', req: [{ tag: 'caster', n: 1 }],
-    fx: [{ op: 'strike', dmg: 40, radius: 2 }, { op: 'heal', pct: 15 }],
-    text: '40 damage to enemies within 2 tiles; all your units heal 15%.' }),
-  C({ id: 'fog', race: 2, name: 'Mind Fog', cost: 2, target: 'point', req: [{ tag: 'flying', n: 2 }],
-    fx: [{ op: 'hex', s: 'slow', dur: 8, radius: 3 }],
-    text: 'Your wisps spread fog: enemies within 3 tiles are Slowed for 8s.' }),
-  C({ id: 'runes', race: 2, name: 'Runic Plating', cost: 3, fx: [{ op: 'upgrade', tag: 'construct', armor: 2 }],
-    text: 'Permanent: your constructs gain +2 armor.' }),
-  C({ id: 'echo', race: 2, type: 'meta', name: 'Echo', cost: 1, ap: 0, fx: [{ op: 'echo' }],
-    text: 'Free action. The next card you play this round resolves twice (one cost).' }),
-  C({ id: 'tithe', race: 2, type: 'meta', name: 'Hollow Tithe', cost: 0, ap: 0, fx: [{ op: 'tithe', n: 200 }, { op: 'energy', n: 3 }],
-    text: 'Free action. Your keep takes 200 damage; gain 3 energy now.' }),
-  C({ id: 'foresight', race: 2, type: 'meta', name: 'Foresight', cost: 1, fx: [{ op: 'draftMore', n: 2 }, { op: 'draw', n: 1 }],
-    text: 'Next round, draft from 2 extra choices. Draw a card.' }),
-  C({ id: 'gaze', race: 2, name: 'Gaze of the Court', cost: 1, fx: [{ op: 'reveal', dur: 20 }, { op: 'draw', n: 1 }],
-    text: 'Enemy stealth and veils fail this battle. Draw a card.' }),
-  C({ id: 'lanterns', race: 2, name: 'Soul Lanterns', cost: 2, req: [{ tag: 'flying', n: 2 }],
-    fx: [{ op: 'status', s: 'hunt', dur: 12, tag: 'flying' }, { op: 'status', s: 'haste', dur: 6, tag: 'flying' }],
-    text: 'Your fliers hunt the enemy back line anywhere on the field for 12s.' }),
-  C({ id: 'judgement', race: 2, name: 'Court’s Judgement', cost: 4, target: 'point', req: [{ units: 8 }],
-    fx: [{ op: 'strike', dmg: 60, radius: 3 }, { op: 'hex', s: 'stun', dur: 2, radius: 3 }],
-    text: '60 damage and a 2s stun to enemies within 3 tiles.' }),
+  build(2, 'b_forge', 'forge', 'Shapes Husks and Sentinels. Unlocks the Lantern Spire, the Athenaeum and the Obelisk.'),
+  build(2, 'b_lantern', 'lantern', 'Lights Lantern Wisps. Needs a Soul Forge. Unlocks the Shadow Gate.'),
+  build(2, 'b_athenaeum', 'athenaeum', 'Teaches Arcanists. Needs a Soul Forge.'),
+  build(2, 'b_gate', 'gate', 'Calls Shades. Needs a Lantern Spire.'),
+  build(2, 'b_vault', 'vault', 'Wakes Colossi. Needs an Athenaeum and a Shadow Gate.'),
+  build(2, 'b_obelisk', 'obelisk', 'A warding tower that shoots ground and air within 6 tiles.'),
+  train(2, 'husks', 'Husk Cohort', [['husk', 3]], '3 Husks: sturdy stone infantry.'),
+  train(2, 'sentinels', 'Sentinels', [['sentinel', 2]], '2 Sentinels: armoured ranged constructs.'),
+  train(2, 'wisps', 'Lantern Wisps', [['wisp', 3]], '3 Lantern Wisps: flying casters that shoot.'),
+  train(2, 'shades', 'Shade Pair', [['shade', 2]], '2 Shades: stealthed assassins.'),
+  train(2, 'arcanists', 'Arcanists', [['arcanist', 2]], '2 Arcanists: long-range splash casters.'),
+  train(2, 'colossus', 'Waken Colossus', [['colossus', 1]], 'A Colossus: slow, enormous, double damage to buildings.'),
+  C({ id: 'reassemble', race: 2, type: 'train', name: 'Reassemble', ore: 120, req: [{ bldg: 'forge' }, { tag: 'construct', n: 1 }],
+    fx: [{ op: 'train', unit: 'husk', n: 2 }, { op: 'heal', pct: 25, tag: 'construct' }], text: '2 Husks; your constructs on the field heal 25%.' }),
+  C({ id: 'runes', race: 2, type: 'research', name: 'Runic Plating', ore: 150, aether: 100, req: [{ bldg: 'forge' }], fx: [{ op: 'research', tag: 'construct', armor: 2 }],
+    text: 'Research: your constructs gain +2 armour.' }),
+  C({ id: 'focus', race: 2, type: 'research', name: 'Arcane Focus', ore: 100, aether: 100, req: [{ bldg: 'athenaeum' }], fx: [{ op: 'research', tag: 'caster', atk: 4 }],
+    text: 'Research: your casters deal +4 damage.' }),
+  C({ id: 'barrage', race: 2, name: 'Arcane Barrage', aether: 75, target: 'point', req: [{ tag: 'caster', n: 2 }],
+    fx: [{ op: 'strike', dmg: 70, radius: 2 }], text: 'Your casters strike as one: 70 damage within 2 tiles.' }),
+  C({ id: 'veil', race: 2, name: 'Veil of Dusk', aether: 50, req: [{ tag: 'spirit', n: 2 }],
+    fx: [{ op: 'status', s: 'veil', dur: 4 }], text: 'Your spirits veil the army for 4s: enemies cannot target it.' }),
+  C({ id: 'fog', race: 2, name: 'Mind Fog', aether: 50, target: 'point', req: [{ tag: 'flying', n: 2 }],
+    fx: [{ op: 'hex', s: 'slow', dur: 8, radius: 3 }], text: 'Your wisps spread fog: enemies within 3 tiles are Slowed for 8s.' }),
+  C({ id: 'echo', race: 2, type: 'meta', name: 'Echo', ap: 0, fx: [{ op: 'echo' }],
+    text: 'Free. Your next card resolves twice (and costs twice) for one action.' }),
+  C({ id: 'foresight', race: 2, type: 'meta', name: 'Foresight', ap: 0, fx: [{ op: 'draftMore', n: 2 }, { op: 'draw', n: 1 }],
+    text: 'Free. Draw a card; next round, draft from 2 extra choices.' }),
 
   // ---------------------------------------------------------------- Generic (race -1)
-  C({ id: 'multitask', race: -1, type: 'meta', name: 'Multitask', cost: 1, ap: 0, fx: [{ op: 'actions', n: 2 }],
-    text: 'Free action. +2 actions this round: play more cards at once.' }),
-  C({ id: 'advance', race: -1, type: 'order', name: 'Advance!', cost: 1, fx: [{ op: 'order', order: O.ADVANCE }, { op: 'status', s: 'haste', dur: 3 }],
-    text: 'All units advance on the enemy keep, with Haste for 3s.' }),
-  C({ id: 'fallback', race: -1, type: 'order', name: 'Fall Back', cost: 1, fx: [{ op: 'order', order: O.RETREAT }, { op: 'heal', pct: 15 }],
-    text: 'All units retreat to the keep (where they heal) and heal 15% now.' }),
-  C({ id: 'secondwind', race: -1, type: 'meta', name: 'Second Wind', cost: 1, fx: [{ op: 'draw', n: 2 }],
-    text: 'Draw 2 cards.' }),
-  C({ id: 'seize', race: -1, type: 'order', name: 'Seize the Shrines', cost: 1, fx: [{ op: 'order', order: O.CAPTURE }],
-    text: 'All units march on the nearest shrine you do not hold. Shrines give +1 energy each round.' }),
+  C({ id: 'multitask', race: -1, type: 'meta', name: 'Multitask', ap: 0, fx: [{ op: 'actions', n: 2 }],
+    text: 'Free. +2 actions this round: give more orders at once.' }),
+  C({ id: 'workers', race: -1, type: 'train', name: 'Train Workers', fx: [{ op: 'workers', n: 3 }],
+    text: 'Your town halls train 3 workers. Workers mine on their own.' }),
+  C({ id: 'expand', race: -1, type: 'build', name: 'Expand', target: 'base', fx: [{ op: 'expand' }],
+    text: 'A worker raises a new town hall at a free base. More minerals, more income.' }),
+  C({ id: 'attack', race: -1, type: 'order', name: 'Attack!', target: 'point', req: [{ units: 1 }], fx: [{ op: 'order', order: O.ATTACK }],
+    text: 'Your army attacks towards the target, then on to the nearest enemy building. New units join.' }),
+  C({ id: 'fallback', race: -1, type: 'order', name: 'Fall Back', req: [{ units: 1 }], fx: [{ op: 'order', order: O.DEFEND }, { op: 'heal', pct: 10 }],
+    text: 'Your army returns to defend your bases (and heals 10%).' }),
 ];
 
-export const CARD_BY_ID = Object.fromEntries(CARDS.map((c, i) => [c.id, i]));
+export const CARD_BY_ID = Object.fromEntries(CARDS.map((c) => [c.id, c.idx]));
 export const raceCards = (race) => CARDS.filter((c) => c.race === race).map((c) => c.idx);
-export const GENERIC = ['multitask', 'advance', 'fallback', 'secondwind', 'seize'].map((k) => CARD_BY_ID[k]);
+export const GENERIC = raceCards(-1);
 
-/** Each race's starting deck (10 cards). */
+/** Each race's starting deck (12 cards). */
 export const STARTERS = [
-  ['pikes', 'pikes', 'xbows', 'levy', 'levy', 'chaplain', 'advance', 'holdline', 'requisition', 'seize'],
-  ['brood', 'brood', 'brood', 'spitters', 'hive', 'shaman', 'advance', 'trail', 'growth', 'seize'],
-  ['husks', 'husks', 'wisps', 'wisps', 'arcanist', 'sentinel', 'echo', 'advance', 'fallback', 'seize'],
+  ['b_barracks', 'b_barracks', 'pikes', 'pikes', 'xbows', 'workers', 'workers', 'expand', 'attack', 'attack', 'fallback', 'multitask'],
+  ['b_pit', 'b_pit', 'brood', 'brood', 'spitters', 'workers', 'workers', 'expand', 'attack', 'attack', 'fallback', 'multitask'],
+  ['b_forge', 'b_forge', 'husks', 'husks', 'sentinels', 'workers', 'workers', 'expand', 'attack', 'attack', 'fallback', 'multitask'],
 ].map((d) => d.map((k) => CARD_BY_ID[k]));
 
-/** Draft pool for a race: its 20 cards, and the generic ones (each twice as rare). */
+/** Draft pool for a race: its 20 cards twice, and the generic ones once. */
 export function draftPool(race) {
   return [...raceCards(race), ...raceCards(race), ...GENERIC];
 }

@@ -2,8 +2,8 @@
 // drawn in tile space under an affine iso transform (a square tile becomes a
 // diamond, a circle an ellipse); sprites from the painted atlas stand upright
 // in screen space, sorted back to front.
-import { T, W, H, GRASS, FOREST, ROCK, WATER, ROAD, buildMap, TEAM_COLORS, STATUS, UNITS } from './defs.js';
-import { K_KEEP, K_UNIT } from './sim.js';
+import { T, W, H, GRASS, FOREST, ROCK, WATER, ROAD, buildMap, TEAM_COLORS, STATUS, UNITS, BUILDINGS } from './defs.js';
+import { K_UNIT, K_BLDG, K_RES } from './sim.js';
 import { unitScale } from './art.js';
 
 /** Text positioned by its baseline (Batch2D's default is the top edge). */
@@ -93,22 +93,19 @@ export function drawWorld(b, s, view, atlas, o) {
       b.rect(x * T + 150, y * T + 200 + w * 400, 500, 60, '#ffffff22', 30);
     }
   }
-  // Keep grounds and shrine circles.
-  for (let t = 0; t < 2; t++) { const k = s.units[t]; b.circle(k.x, k.y, k.r + 900, TEAM_COLORS[t] + '22'); b.ring(k.x, k.y, k.r + 3000, TEAM_COLORS[t] + '30', 50); }
-  for (const sh of s.shrines) {
-    const col = sh.owner >= 0 ? TEAM_COLORS[sh.owner] : '#e8e8f0';
-    b.circle(sh.x, sh.y, 1600, col + '22');
-    b.ring(sh.x, sh.y, 1600, col + '88', 60);
-    if (sh.cap >= 0 && sh.prog > 0) b.ring(sh.x, sh.y, 1600 * sh.prog / 60, TEAM_COLORS[sh.cap] + 'aa', 120);
+  // Free base sites (where Expand can put a town hall).
+  for (const bs of map.bases) {
+    const taken = s.ents.some((e) => e.alive && e.kind === K_BLDG && Math.abs(e.x - bs.hall[0]) < 1500 && Math.abs(e.y - bs.hall[1]) < 1500);
+    if (!taken) b.ring(bs.hall[0], bs.hall[1], 1300, '#ffffff22', 40);
   }
   // Shadows and team rings under units.
-  for (const e of s.units) {
+  for (const e of s.ents) {
     if (!e.alive || e.kind !== K_UNIT || !shown(s, e, team)) continue;
     const [x, y] = lerpPos(e, o.alpha);
     b.circle(x, y, e.r * 0.9, e.flying ? '#00000022' : '#00000044');
     b.ring(x, y, e.r, TEAM_COLORS[e.team] + (e === o.hover ? 'ff' : '88'), e === o.hover ? 70 : 40);
   }
-  if (o.marks) for (const m of o.marks) { b.ring(m.x, m.y, 600, m.color, 80); }
+  if (o.marks) for (const m of o.marks) { b.circle(m.x, m.y, m.r || 600, m.color + '22'); b.ring(m.x, m.y, m.r || 600, m.color, 80); }
   if (o.aim) {
     b.circle(o.aim.x, o.aim.y, o.aim.r, (o.aim.ok ? o.aim.color : '#ff4040') + '30');
     b.ring(o.aim.x, o.aim.y, o.aim.r, o.aim.ok ? o.aim.color : '#ff4040', 70);
@@ -123,23 +120,33 @@ export function drawWorld(b, s, view, atlas, o) {
   // --- sprites -------------------------------------------------------------------------------------------
   const list = [];
   for (const sc of scenery()) list.push({ d: sc.x + sc.y, sc });
-  for (const e of s.units) if (e.alive && shown(s, e, team)) { const [x, y] = lerpPos(e, o.alpha); list.push({ d: x + y + (e.flying ? 1500 : 0), e, x, y }); }
-  for (const sh of s.shrines) list.push({ d: sh.x + sh.y, sh });
+  for (const e of s.ents) if (e.alive && shown(s, e, team)) { const [x, y] = lerpPos(e, o.alpha); list.push({ d: x + y + (e.flying ? 1500 : 0), e, x, y }); }
   list.sort((a, c) => a.d - c.d);
   const z = view.zoom;
   for (const it of list) {
     if (it.sc) { sprite(b, atlas, it.sc.spr, ...view.toScreen(it.sc.x, it.sc.y), z * it.sc.s, false); continue; }
-    if (it.sh) {
-      const sh = it.sh;
-      sprite(b, atlas, sh.owner < 0 ? 'shrine_n' : `shrine_${sh.owner}`, ...view.toScreen(sh.x, sh.y), z * 0.9, false);
-      continue;
-    }
     const e = it.e;
     let [sx, sy] = view.toScreen(it.x, it.y);
-    if (e.kind === K_KEEP) {
-      sprite(b, atlas, `keep_${e.team}`, sx, sy, z * 1.05, false);
-      if (s.tick - e.hitAt < 3) { b.setBlend('add'); sprite(b, atlas, `keep_${e.team}`, sx, sy, z * 1.05, false, '#ffffff40'); b.setBlend('alpha'); }
-      bar(b, sx - 50 * z, sy - 160 * z, 100 * z, 8 * Math.max(0.7, z), e.hp / e.maxHp, TEAM_COLORS[e.team]);
+    if (e.kind === K_RES) {
+      const sc = z * (e.type === 'gas' ? 1.1 : 0.95) * (0.55 + 0.45 * e.hp / e.maxHp);
+      sprite(b, atlas, e.type === 'gas' ? 'gas' : `ore_${e.id % 3}`, sx, sy, sc, (e.id & 1) === 1);
+      continue;
+    }
+    if (e.kind === K_BLDG) {
+      const B = BUILDINGS[e.type], sc = z * e.r / (B.tier === 9 ? 760 : 1100), name = `${e.type}_${e.team}`;
+      if (!e.done) {
+        const p = e.prog / B.buildTicks;
+        sprite(b, atlas, name, sx, sy, sc, false, '#ffffff' + Math.round(80 + 120 * p).toString(16).padStart(2, '0'));
+        bar(b, sx - 40 * z, sy + 8 * z, 80 * z, Math.max(3, 5 * z), p, '#e0c060');
+      } else sprite(b, atlas, name, sx, sy, sc, false);
+      if (s.tick - e.hitAt < 3) { b.setBlend('add'); sprite(b, atlas, name, sx, sy, sc, false, '#ffffff40'); b.setBlend('alpha'); }
+      const top = sy - 100 * sc - 8 * z;
+      if (e.hp < e.maxHp || e === o.hover) bar(b, sx - 40 * z, top, 80 * z, Math.max(3, 6 * z), e.hp / e.maxHp, TEAM_COLORS[e.team]);
+      if (e.queue.length) {
+        const U = UNITS[e.queue[0]], p = e.prodLeft ? 1 - e.prodLeft / U.trainTicks : 0;
+        bar(b, sx - 30 * z, top + 8 * z, 60 * z, Math.max(2, 4 * z), p, '#f0e8d0');
+        txt(b, `${e.queue.length}`, sx + 34 * z, top + 14 * z, { size: Math.max(10, 12 * z), weight: 800, color: '#f0e8d0' });
+      }
       continue;
     }
     const moving = e.x !== e.px || e.y !== e.py;
@@ -167,6 +174,7 @@ export function drawWorld(b, s, view, atlas, o) {
       k++;
     }
     if (e.st.shield) b.ring(sx, sy - 28 * sc, 26 * sc, '#ffe68088', Math.max(1, 2 * z));
+    if (e.carry) b.circle(sx + 9 * z * (face < 0 ? -1 : 1), sy - 30 * sc, Math.max(2, 3.5 * z), e.carryGas ? '#d0a0ff' : '#7ee6f0');
   }
 
   // --- projectiles, bursts and text ----------------------------------------------------------------------------
@@ -191,7 +199,6 @@ export function drawWorld(b, s, view, atlas, o) {
 /** Should the viewer on `team` see this unit? Own stealthed units show faintly; enemy ones not at all. */
 export function shown(s, e, team) {
   if (e.kind !== K_UNIT || team < 0 || e.team === team) return true;
-  if (s.players[team].reveal > 0) return true;
   return !e.hidden;
 }
 
@@ -225,14 +232,14 @@ export function eventsToFx(s, fx, now, team, sfx) {
         if (ev.ranged) {
           const U = UNITS[a.type] || { splash: 0 };
           const siege = a.type === 'trebuchet' || a.type === 'arcanist';
-          fx.add({ kind: 'shot', ax: a.x, ay: a.y, bx: ev.x, by: ev.y, arc: siege ? 60 : 10, size: siege ? 4 : 2, color: a.type === 'keep' ? '#ffe680' : a.tags.includes('caster') ? '#d0a0ff' : a.tags.includes('beast') ? '#c8f04a' : '#f0e8d0', dur: siege ? 0.6 : 0.25 }, now);
+          fx.add({ kind: 'shot', ax: a.x, ay: a.y, bx: ev.x, by: ev.y, arc: siege ? 60 : 10, size: siege ? 4 : 2, color: a.kind === K_BLDG ? '#ffe680' : a.tags.includes('caster') ? '#d0a0ff' : a.tags.includes('beast') ? '#c8f04a' : '#f0e8d0', dur: siege ? 0.6 : 0.25 }, now);
           if (U.splash) fx.add({ kind: 'burst', x: ev.x, y: ev.y, color: '#ffb060', size: 1.4, dur: 0.4, t0: now + 0.5 }, now);
         }
         if (sfx) sfx.hit(ev.ranged);
         break;
       }
       case 'heal': { const t = s.byId.get(ev.t); if (t) fx.add({ kind: 'burst', x: t.x, y: t.y, color: '#80ff90', size: 0.7, dur: 0.5 }, now); break; }
-      case 'die': fx.add({ kind: 'burst', x: ev.x, y: ev.y, color: ev.type === 'keep' ? '#ffb040' : '#ff8060', size: ev.type === 'keep' ? 4 : 1.2, dur: 0.6 }, now); if (sfx) sfx.die(); break;
+      case 'die': fx.add({ kind: 'burst', x: ev.x, y: ev.y, color: ev.kind === K_BLDG ? '#ffb040' : '#ff8060', size: ev.kind === K_BLDG ? 4 : 1.2, dur: ev.kind === K_BLDG ? 0.9 : 0.6 }, now); if (sfx) sfx.die(); break;
       case 'fx': {
         const col = ev.fx === 'strike' ? '#ffb040' : ev.fx === 'heal' ? '#80ff90' : (STATUS[ev.fx] || { color: '#ffffff' }).color;
         if (ev.fx === 'heal') break;
@@ -241,8 +248,8 @@ export function eventsToFx(s, fx, now, team, sfx) {
         if (sfx) sfx.boom();
         break;
       }
-      case 'spawn': { const e = s.byId.get(ev.id); if (e) fx.add({ kind: 'burst', x: e.x, y: e.y, color: TEAM_COLORS[e.team], size: 0.8, dur: 0.4 }, now); break; }
-      case 'shrine': fx.add({ kind: 'text', x: ev.x, y: ev.y, text: ev.team === team ? 'Shrine taken!' : 'Shrine lost', color: TEAM_COLORS[ev.team], dur: 1.6 }, now); break;
+      case 'spawn': { const e = s.byId.get(ev.id); if (e && !e.tags.includes('worker')) fx.add({ kind: 'burst', x: e.x, y: e.y, color: TEAM_COLORS[e.team], size: 0.8, dur: 0.4 }, now); break; }
+      case 'built': { const e = s.byId.get(ev.id); if (e && (ev.team === team || team < 0)) fx.add({ kind: 'text', x: e.x, y: e.y, text: `${BUILDINGS[e.type].name} ready`, color: TEAM_COLORS[ev.team], dur: 1.8 }, now); break; }
     }
   }
   fx.prune(now);
