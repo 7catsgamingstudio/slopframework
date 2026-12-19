@@ -324,3 +324,21 @@ test('muster: leaving hands the side to the CPU; the planning timer runs out', (
   assert.ok(guard <= 30 * 20 + 2, 'the planning timer ran out');
   assert.equal(s.round, 1);
 });
+
+test('muster: the resolve phase is short when quiet, longer with fights, never over 15 s; the turn timer is 60 s', () => {
+  const s = solo({ plan: 60 });
+  assert.equal(s.phaseEnd - s.tick, 60 * 20);
+  quiet(s);
+  commit(s, []);
+  assert.ok(s.show.len <= 3 * 20, `quiet: ${s.show.len}`);
+  assert.equal(s.show.fight[1] - s.show.fight[0], 0);
+  finishRound(s);
+  const z = neutral(s);
+  for (const h of [z, ...mapOf(s).hexes.filter((x) => x.kind === 'plain').map((x) => x.id)]) { s.hexes[h].p[0].army = [3, 0, 0]; s.hexes[h].p[1].army = [0, 3, 0]; }
+  quiet(s);
+  commit(s, []);
+  assert.ok(s.show.fights >= 2);
+  assert.ok(s.show.len > 5 * 20 && s.show.len <= 15 * 20, `fights: ${s.show.len}`);
+  assert.ok(s.show.fight[0] >= s.show.move[1] && s.show.econ[0] >= s.show.fight[1]);
+  assert.equal(s.phaseEnd, s.show.t0 + s.show.len);
+});

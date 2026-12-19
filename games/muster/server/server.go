@@ -21,7 +21,7 @@ const (
 	TickRate     = 20
 	TurnEvery    = 2
 	HashEvery    = 50 // turns (5 s)
-	PlanSeconds  = 30
+	PlanSeconds  = 60
 	MaxMatch     = 40 * time.Minute
 	ReportWait   = 15 * time.Second
 	RejoinWindow = 60 * time.Second

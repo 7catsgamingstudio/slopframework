@@ -411,9 +411,10 @@ size so menus and the game share one pixel grid.
   cursor on an enemy, the client aims at its feet.
 * Items: 10 basic items and 6 recipes made from them. Buying a recipe uses
   the parts the hero carries and buys the missing ones; selling returns half.
-* Models (`models.js`): one `Model` base class holds a list of parts
+* Models (`models.js`): built on the library rig (`client/src/gfx/rig.js`,
+  shared with Muster): one `Model` base class holds a list of parts
   (low-poly primitives on bones) and draws them as instances through
-  `Renderer3D`. `Humanoid` adds the shared rig and walk, attack, cast and
+  a `PartBatch` and `Renderer3D`. `Humanoid` adds the shared rig and walk, attack, cast and
   death poses; each hero, creep and neutral is a subclass that only dresses
   the rig (`dress()`), with optional pose tweaks (`extraPose`). Spiders and
   the dragon are their own `Model` subclasses.
@@ -637,28 +638,72 @@ cards from the luckiest seat. Bots pause 0.35–0.75 s between cards.
 
 An economy-and-army game played with a deck of orders, on lockstep
 (`games/muster`; JS sim in `client/sim.js`, data in `defs.js` and `cards.js`,
-CPU in `ai.js`, the display layer in `display.js`, drawing in `render.js`).
+CPU in `ai.js`, the polygonal world in `world.js`, the display layer in
+`display.js`, models in `models.js`, drawing in `render.js`, the table and
+menus in `main.js`).
 
-**Two layers.** The logic layer is numbers only: per hex and per side, the
+**Two layers.** The logic layer is numbers only: per region and per side, the
 workers, production buildings, barracks, stores, army by type (melee, ranged,
 cavalry) and garrison; per side the bank, tech level, stance and deck. It is
 deterministic integer math with a seeded RNG, stepped by the lockstep
-framework. The display layer (client only) deduces a consistent picture from
-those numbers: where the hall, buildings and stores of a hex stand, one
-figure per unit (capped; badges give the real counts), each type in its
-place (melee in front, ranged behind, cavalry on the flank, facing the enemy
-on a contested hex), workers walking between hall and crystals, figures
-walking the roads when a stack moves, and falling when the logic says they
-died. Nothing in the display feeds back into the sim.
+framework, and its map is a graph (axial hex coordinates give each region its
+neighbours). The display layer (client only) deduces a consistent picture from
+those numbers and plays each round out over time: where the hall, buildings
+and stores of a region stand, one figure per unit (capped; badges give the
+real counts), each type in its place (melee in front, ranged behind, cavalry
+on the flank, facing the enemy on a contested region), workers commuting
+between hall and crystals, figures walking navmesh paths when a stack moves,
+striking, shooting and falling when the logic says they fought. Nothing in the
+display feeds back into the sim.
 
-**Map.** A dozen or so hexes per map, mirror-symmetric through the centre
+**The world** (`world.js`, display only, seeded by the map). Region centres
+are the lattice points jittered (mirrored for symmetry); the regions are their
+Voronoi cells, with two rings of off-map cells that drop to cliffs and water.
+The ground is a Delaunay triangulation (`delaunay` in the library) of points
+sampled over the map, along every region border and around obstacles (hall
+and building pads, crystals, trees, boulders); each triangle knows its region
+and kind (ground, road, pad, obstacle, off-map). The walkable triangles form a
+`NavMesh` (library: A* over triangles, funnel, line-of-sight smoothing) that
+every figure walks. Heights come from a little noise per region kind, with the
+pads flattened. `render.js` draws it with `Renderer3D` and shadows: the ground
+mesh flat-shaded and coloured by kind (region borders darker), its vertex
+colours redrawn for the viewer's fog (dim out of sight, dark where never seen,
+tinted where a side has a base); units, mounts, buildings, crystals and
+scenery are low-poly rig models (`models.js`, on the library `Model` /
+`Humanoid` / `PartBatch`), one look per race. Card art is the same models,
+rendered once into a texture (`Portraits`). The camera is a perspective view
+framed on the regions where you have something (and the fights you see), eased
+there at the start of each phase; drag, WASD and the wheel move it, C frames it
+again.
+
+**The round on screen.** The logic resolves a round in one tick, and records a
+timeline (`s.show`): the cards (1 s), the march (2.5 s, 3.5 s with a forced
+march), the fights (4 s, +1.5 s per extra fight, at most 8; +1.5 s of razing)
+and the economy (1.5 s), clamped to 2.5–15 s. A quiet round of mining and
+building flashes by in 2.5 s; a round of battles takes longer. The resolve
+phase lasts exactly that long, so the display can schedule each part: what a
+part changes (buildings, crystals, workers, new units) is still shown as it
+was until it plays.
+
+**The table** (`main.js`). Your hand of 5 is fanned along the bottom, large;
+the card under the pointer rises to be read. Drag a card up into the play zone
+in the middle (or click it, or press 1–9) to play it; drag it back down or
+click it to take it back; Undo (Backspace) takes back the last; End turn
+(Enter) commits. The deck, draw and discard piles stand on the right: click
+one to look through it (the whole deck says where each card is; the draw pile
+is shown sorted, its order hidden). The turn timer runs a minute and ends as
+soon as both sides are ready; the bar shows whether the enemy is. While the
+round plays, the zone shows what you played face up and how many cards the
+enemy played face down, and a bar shows the timeline's parts.
+
+**Map.** A dozen or so regions per map, mirror-symmetric through the centre
 (`MAPS` in `defs.js`; `buildMap` gives neighbours, distances and next hops).
 Kinds: main (140 resources, 6 worker slots), resource (70, 4), rich (90, 5),
 plain and forest (none). Each side starts with a base on its main: a
 production building, a barracks, 3 workers and 6 resources.
 
-**Round.** A planning phase (30 s online, no limit in solo, or until both are
-ready) then a 4 s resolve phase that the display animates. The whole logic
+**Round.** A planning phase (60 s, or until both are ready) then a resolve
+phase of 2.5–15 s that the display animates (above). The whole logic
 tick runs at the start of the resolve phase: cards (alternately, one per
 side; the side that goes first swaps each round) → movement → combat →
 win check → economy → building and production → vision. A card is checked

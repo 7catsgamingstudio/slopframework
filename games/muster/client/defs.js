@@ -16,9 +16,17 @@ const tiles = (x) => Math.round(x * T);
 
 // --- the round -----------------------------------------------------------------------------------------
 // Both commanders plan (up to PLAN, or until both are ready), then the round
-// resolves in one logic tick, which the display plays out over RESOLVE.
-export const PLAN = sec(30);
-export const RESOLVE = sec(4);
+// resolves in one logic tick, which the display plays out over a resolve
+// phase whose length follows what happened (see SHOW): a quiet round of
+// mining and building flashes by, a round of battles takes longer, never more
+// than SHOW.max.
+export const PLAN = sec(60);
+/** The resolve phase's parts, in ticks: cards revealed, armies marching, fights, the economy. */
+export const SHOW = Object.freeze({
+  cards: sec(1), noCards: sec(0.4), move: sec(2.5), march: sec(3.5),
+  fight: sec(4), fightMore: sec(1.5), fightMax: sec(8), raze: sec(1.5), econ: sec(1.5),
+  min: sec(2.5), max: sec(15),
+});
 export const MAX_ROUNDS = 40;        // then the side with more left standing wins (see sim score)
 
 /** The economy and the war, in whole resources and units. */

@@ -30,8 +30,8 @@ const C = (o) => Object.freeze({ idx: cardIdx++, ap: 1, req: null, race: -1, ...
 
 export const CARDS = [
   // Army stances.
-  C({ id: 'advance', type: 'stance', name: 'Advance', fx: [{ op: 'stance', s: 'advance' }], text: 'From now on your army marches on the contested front: the nearest hex where you know enemy army stands, else enemy buildings. Already advancing: a forced march, two hexes this round.' }),
-  C({ id: 'retreat', type: 'stance', name: 'Retreat', fx: [{ op: 'stance', s: 'retreat' }], text: 'From now on your army falls back toward your main base. Already retreating: a forced march, two hexes this round.' }),
+  C({ id: 'advance', type: 'stance', name: 'Advance', fx: [{ op: 'stance', s: 'advance' }], text: 'From now on your army marches on the contested front: the nearest region where you know enemy army stands, else enemy buildings. Already advancing: a forced march, two regions this round.' }),
+  C({ id: 'retreat', type: 'stance', name: 'Retreat', fx: [{ op: 'stance', s: 'retreat' }], text: 'From now on your army falls back toward your main base. Already retreating: a forced march, two regions this round.' }),
   C({ id: 'harass', type: 'stance', name: 'Harass', fx: [{ op: 'stance', s: 'harass' }], text: 'From now on your army goes for the nearest enemy economy you know of: workers first, then buildings. Already harassing: a forced march.' }),
   C({ id: 'regroup', type: 'stance', name: 'Regroup', fx: [{ op: 'stance', s: 'regroup' }], text: 'From now on your army gathers where it stands on average, into one force. Already regrouping: a forced march.' }),
   // Economy.
@@ -40,8 +40,8 @@ export const CARDS = [
   C({ id: 'fortify', type: 'economy', name: 'Fortify', fx: [{ op: 'fortify', n: ECON.fortifyAdds }], text: `${ECON.fortifyAdds} garrison units join your main base. They never move, and fight anything that comes.` }),
   C({ id: 'tech', type: 'economy', name: 'Tech', fx: [{ op: 'tech' }], text: `Tech level +1: your barracks make ranged at level 1 and cavalry at level 2. At level 2 already: ${ECON.techMaxLevy} cavalry join your army.` }),
   // Scouting.
-  C({ id: 'scout', type: 'scout', name: 'Scout', fx: [{ op: 'scout' }], text: 'A runner heads for the enemy main: this round you see every hex on the way, until it meets enemy army.' }),
-  C({ id: 'watch', type: 'scout', name: 'Watchers', fx: [{ op: 'watch' }], text: 'A hidden watcher on the unseen hex nearest the enemy: you see it and next door until an army finds it. Nothing unseen: it scouts instead.' }),
+  C({ id: 'scout', type: 'scout', name: 'Scout', fx: [{ op: 'scout' }], text: 'A runner heads for the enemy main: this round you see every region on the way, until it meets enemy army.' }),
+  C({ id: 'watch', type: 'scout', name: 'Watchers', fx: [{ op: 'watch' }], text: 'A hidden watcher on the unseen region nearest the enemy: you see it and next door until an army finds it. Nothing unseen: it scouts instead.' }),
   // Tactics for this round's fights.
   C({ id: 'volley', type: 'tactic', name: 'Volley', req: { type: 1, n: 2 }, fx: [{ op: 'volley', n: 3 }], text: 'Where your ranged fight this round, 3 enemy units fall before the battle.' }),
   C({ id: 'charge', type: 'tactic', name: 'Charge', req: { type: 2, n: 1 }, fx: [{ op: 'charge' }], text: 'This round each of your cavalry rides down 3 ranged instead of 2.' }),

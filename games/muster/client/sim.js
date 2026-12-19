@@ -4,6 +4,9 @@
 // Each round both commanders plan with cards, then the round resolves in one
 // tick, in this order:
 //
+// The display then plays the round out over a resolve phase whose length
+// follows what happened (timeline(): short when quiet, up to 15 s with fights).
+//
 //   1. Cards resolve, alternating one from each side (the first side swaps
 //      each round). Cards cost nothing: each gives you something now (units,
 //      a garrison, a tech level, a scout) or changes a behaviour (the army's
@@ -37,7 +40,7 @@
 // You win by taking the enemy main (your army there, no enemy army or
 // garrison, at the end of a round) or by wrecking every enemy base; after
 // MAX_ROUNDS the side with more left standing wins.
-import { RESOLVE, PLAN, MAX_ROUNDS, ECON, BEATS, TYPE_TECH, DIFFICULTY, TICKS_PER_TURN, S, buildMap, hexCentre } from './defs.js';
+import { SHOW, PLAN, MAX_ROUNDS, ECON, BEATS, TYPE_TECH, DIFFICULTY, TICKS_PER_TURN, S, buildMap, hexCentre } from './defs.js';
 import { CARDS, legalDeck } from './cards.js';
 import { decodeCmd } from './cmd.js';
 import { aiPlan } from './ai.js';
@@ -74,7 +77,7 @@ export function init(params, slots) {
   const s = {
     tick: 0, rng: (p.seed >>> 0) || 1, round: 0, phase: P_PLAN, phaseEnd: 0, winner: -1, over: false, why: '',
     diff: Math.max(0, Math.min(2, p.difficulty ?? 1)), map: 0, planTicks: p.plan === 0 ? 0 : p.plan > 0 ? Math.round(p.plan * S) : PLAN,
-    hexes: [], players: [], vis: [[], []], intel: [[], []], watchers: [], runs: [[], []], events: [], plays: [],
+    hexes: [], players: [], vis: [[], []], intel: [[], []], watchers: [], runs: [[], []], events: [], plays: [], show: null,
   };
   s.map = p.map >= 0 && p.map < 2 ? p.map : randInt(s, 2);
   const M = buildMap(s.map);
@@ -421,10 +424,10 @@ export function regroupHex(s, team, fallback) {
 }
 
 function move(s) {
-  movePass(s, [0, 1]);
+  movePass(s, [0, 1], 0);
   // Forced marches: a second step for those sides.
   const again = [0, 1].filter((t) => s.players[t].march);
-  if (again.length) movePass(s, again);
+  if (again.length) movePass(s, again, 1);
   // Watchers are found by any enemy army on their hex.
   s.watchers = s.watchers.filter((w) => {
     if (sum3(s.hexes[w.hex].p[1 - w.team].army) === 0) return true;
@@ -433,7 +436,7 @@ function move(s) {
   });
 }
 
-function movePass(s, teams) {
+function movePass(s, teams, pass) {
   const M = mapOf(s), moves = [];
   for (const t of teams) {
     for (const h of s.hexes) {
@@ -454,7 +457,7 @@ function movePass(s, teams) {
   for (const m of moves) {
     if (!m.ok) continue;
     for (let k = 0; k < 3; k++) s.hexes[m.to].p[m.team].army[k] += m.n[k];
-    ev(s, { k: 'move', team: m.team, from: m.from, to: m.to, n: m.n });
+    ev(s, { k: 'move', team: m.team, from: m.from, to: m.to, n: m.n, pass });
   }
 }
 
@@ -659,6 +662,29 @@ function end(s, winner, why) {
   ev(s, { k: 'over', winner, why });
 }
 
+/**
+ * How the display plays this round out: windows [start, end) in ticks from
+ * the start of the resolve phase, for revealing cards, marching (pass 1 and
+ * 2: forced marches), fighting and the economy. Quiet rounds are short; a
+ * round with fights is longer, up to SHOW.max.
+ */
+function timeline(s, t0) {
+  let moves = 0, march = false, fights = 0, razes = 0;
+  for (const e of s.events) {
+    if (e.k === 'move') { moves++; if (e.pass) march = true; }
+    else if (e.k === 'fight') fights++;
+    else if (e.k === 'raze') razes++;
+  }
+  let t = s.plays.length ? SHOW.cards : SHOW.noCards;
+  const win = (len) => { const w = [t, t + len]; t += len; return w; };
+  const cards = [0, t];
+  const move = win(moves ? (march ? SHOW.march : SHOW.move) : 0);
+  const fight = win(fights ? imin(SHOW.fightMax, SHOW.fight + (fights - 1) * SHOW.fightMore) + (razes ? SHOW.raze : 0) : razes ? SHOW.raze : 0);
+  const econ = win(SHOW.econ);
+  const len = imin(SHOW.max, imax(SHOW.min, t));
+  return { t0, len, cards, move, fight, econ, fights, moves };
+}
+
 // --- commands and the step ------------------------------------------------------------------------------------
 
 function applyCommand(s, slot, data) {
@@ -685,9 +711,10 @@ export function step(s, cmds) {
     if (s.players.every((P) => P.committed) || s.tick >= s.phaseEnd) {
       for (const P of s.players) if (!P.committed) { P.commit = null; P.committed = true; }
       s.phase = P_RESOLVE;
-      s.phaseEnd = s.tick + RESOLVE;
       ev(s, { k: 'battle', round: s.round });
       resolveRound(s);
+      s.show = timeline(s, s.tick);
+      s.phaseEnd = s.tick + s.show.len;
     }
   } else if (s.phase === P_RESOLVE && s.tick + 1 >= s.phaseEnd) {
     if (s.round >= MAX_ROUNDS) {
