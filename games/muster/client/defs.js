@@ -1,8 +1,9 @@
-// Muster data: timing, the map (bases, minerals, terrain), the economy, the
-// three races' units and buildings (with their tech tree). Plain data shared
-// by the deterministic sim (sim.js), the CPU commander (ai.js) and the client.
-// Positions are in milli-tiles (T per tile), times in sim ticks (S per
-// second), speeds in milli-tiles per tick, costs in ore and aether.
+// Muster data: timing, the map (bases, minerals, terrain) and its zones, the
+// economy, the three races' units and buildings (with their tech tree). Plain
+// data shared by the logic layer (sim.js), the CPU commander (ai.js) and the
+// display layer. The logic works in zones and squads; tile positions are only
+// for drawing. Positions are in milli-tiles (T per tile), times in sim ticks
+// (S per second), costs in ore and aether.
 
 export const T = 1000;               // milli-tiles per tile
 export const S = 20;                 // sim ticks per second
@@ -14,25 +15,28 @@ const sec = (x) => Math.round(x * S);
 const tiles = (x) => Math.round(x * T);
 
 // --- the round -----------------------------------------------------------------------------------------
-// The war runs on its own for BATTLE seconds (workers mine, buildings rise and
-// train, armies fight), then everything freezes and both commanders give
-// their orders by playing cards (up to PLAN seconds, or until both are ready).
-export const BATTLE = sec(20);
+// The war runs on its own for BATTLE ticks (workers mine, buildings rise and
+// train, squads march and fight), then everything freezes and both commanders
+// give their orders by playing cards (up to PLAN, or until both are ready).
+export const BATTLE = sec(10);
 export const PLAN = sec(30);
 export const MAX_ROUNDS = 30;        // then the side with more left standing wins (see sim score)
+export const COMBAT_EVERY = 10;      // ticks between combat exchanges (20 a battle)
 
 export const ECON = Object.freeze({
   startOre: 250, startAether: 0, startWorkers: 6,
-  actions: 3,         // orders (card plays) per planning phase; free cards take none
-  hand: 6,            // draw up to this many each planning phase
-  maxHand: 9,
+  actions: 2,         // orders (card plays) per planning phase; free cards take none
+  hand: 5,            // a fresh hand each round
   draftChoices: 3,    // pick one each round; it joins your discard pile
   supply: 80,         // most units (workers included) a side may field
-  carryOre: 5, carryAether: 4, mineTime: sec(1.6),
+  // Mining, in milli-ore per worker per tick: 3 ore/s on minerals, 2.4 aether/s on a geyser.
+  oreRate: 150, aetherRate: 120,
+  hallIncome: 2,      // ore/s every finished town hall brings in on its own (a side is never stuck at 0)
   perNode: 2,         // workers per mineral node before it is saturated
   perGeyser: 3,
   geyserAfter: 8,     // workers start on aether once a side has this many
-  buildRange: tiles(9), // new buildings go within this of one of your buildings
+  nodeOre: 1500, geyserAether: 2500,
+  workerHp: 40,
 });
 
 // --- terrain -------------------------------------------------------------------------------------------
@@ -92,6 +96,39 @@ export function buildMap() {
   return MAP;
 }
 
+// --- zones ----------------------------------------------------------------------------------------------
+// The logic plays on a graph of zones, one per base. A squad is in exactly one
+// zone at a time; marching along a road takes `cost` × BATTLE / move ticks
+// (move: zones a round), and it arrives all at once. Everything on both sides
+// in a zone fights. Long roads (cost 2) skirt the centre.
+// Zone i is base i of buildMap(); team 0's main is 0, team 1's main is 6.
+export const ZONE_SLOTS = { main: 8, natural: 4, third: 4, centre: 3 };
+export const ROADS = [[0, 1, 1], [1, 2, 1], [1, 3, 1], [2, 3, 1], [3, 4, 1], [3, 5, 1], [4, 5, 1], [5, 6, 1], [2, 5, 2], [1, 4, 2]];
+export const ZONE_COUNT = 7;
+export const mirrorZone = (z) => ZONE_COUNT - 1 - z;
+/** Neighbours of each zone: [[zone, cost]…]. */
+export const NEIGHBOURS = (() => {
+  const n = Array.from({ length: ZONE_COUNT }, () => []);
+  for (const [a, b, c] of ROADS) { n[a].push([b, c]); n[b].push([a, c]); }
+  for (const l of n) l.sort((x, y) => x[0] - y[0]);
+  return n;
+})();
+/** Road cost between every pair of zones (Floyd–Warshall) and the next hop on a cheapest route (ties: lowest zone). */
+export const ZDIST = [], ZNEXT = [];
+(() => {
+  const N = ZONE_COUNT, INF = 1e9;
+  for (let i = 0; i < N; i++) { ZDIST.push(Array(N).fill(INF)); ZNEXT.push(Array(N).fill(-1)); ZDIST[i][i] = 0; ZNEXT[i][i] = i; }
+  for (const [a, b, c] of ROADS) { ZDIST[a][b] = ZDIST[b][a] = c; }
+  for (let k = 0; k < N; k++) for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (ZDIST[i][k] + ZDIST[k][j] < ZDIST[i][j]) ZDIST[i][j] = ZDIST[i][k] + ZDIST[k][j];
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    if (i === j) continue;
+    for (const [n, c] of NEIGHBOURS[i]) if (c + ZDIST[n][j] === ZDIST[i][j]) { ZNEXT[i][j] = n; break; }
+  }
+})();
+/** The zone kind for a base. */
+export const zoneKind = (z) => buildMap().bases[z].name;
+export const zoneSlots = (z) => ZONE_SLOTS[zoneKind(z)];
+
 // --- tags and units ------------------------------------------------------------------------------------
 // Tags are capabilities. A tactic that needs a capability (say two ranged
 // units) can only be played while you field units with that tag.
@@ -104,45 +141,49 @@ export const TAG_NAMES = {
 export const MELEE = tiles(0.75);
 
 /**
- * Unit stats: hp, atk (damage per hit), armor (taken off every hit, min 1),
- * range (milli-tiles, centre to centre plus the target's radius), cd (ticks
- * between hits), spd (tiles/s), sight (tiles), r (body radius), cost {ore,
+ * Unit stats: hp, atk (damage per hit), armor (taken off every hit, min a
+ * fifth of it), range (ranged when over 1.5 tiles: every one fires; melee units
+ * are limited by frontage), cd (ticks between hits), spd (tiles/s, for the
+ * display), move (zones a round), r (body radius, for the display), cost {ore,
  * aether}, time (s to train), at (the building that trains it), and extras:
- * splash (tiles), heal (hp per cast, instead of attacking, on a wounded ally),
- * vs (damage % against a tag or 'structure'), thorns (damage back to melee
- * attackers), groundOnly (cannot hit fliers).
+ * splash (tiles: more damage against bigger squads), heal (hp per cast on
+ * wounded allies in the zone, instead of attacking), vs (damage % against a
+ * tag or 'structure'), thorns (damage back to melee attackers), groundOnly
+ * (cannot hit fliers). Stealth units cannot be hit, or seen in intel, unless
+ * the enemy has a detector in the zone (towers, halls and casters detect).
  */
 let unitIdx = 0;
 const U = (o) => Object.freeze({
-  idx: unitIdx++, armor: 0, range: MELEE, cd: 20, spd: 1, sight: 6, r: 300, splash: 0, heal: 0, vs: {}, thorns: 0, groundOnly: false, aether: 0, ...o,
-  speed: Math.round((o.spd ?? 1) * T / S), sightR: tiles(o.sight ?? 6), trainTicks: sec(o.time),
+  idx: unitIdx++, armor: 0, range: MELEE, cd: 20, spd: 1, move: 2, sight: 6, r: 300, splash: 0, heal: 0, vs: {}, thorns: 0, groundOnly: false, aether: 0, ...o,
+  speed: Math.round((o.spd ?? 1) * T / S), trainTicks: sec(o.time / 2),
 });
+export const isRanged = (u) => u.range > tiles(1.5);
 
 export const UNITS = {
   // Ironbound Legion
-  peasant: U({ race: 0, name: 'Peasant', hp: 45, atk: 4, cd: 24, spd: 2.4, r: 220, ore: 50, time: 3.5, at: 'townhall', tags: ['worker'] }),
+  peasant: U({ move: 2, race: 0, name: 'Peasant', hp: 45, atk: 4, cd: 24, spd: 2.4, r: 220, ore: 50, time: 3.5, at: 'townhall', tags: ['worker'] }),
   pikeman: U({ race: 0, name: 'Pikeman', hp: 100, atk: 12, armor: 1, cd: 20, spd: 1.2, ore: 50, time: 4, at: 'barracks', tags: ['infantry'], vs: { mounted: 200 } }),
   crossbow: U({ race: 0, name: 'Crossbowman', hp: 65, atk: 14, range: tiles(4.5), cd: 30, spd: 1.1, ore: 60, time: 5, at: 'barracks', tags: ['infantry', 'ranged'] }),
-  knight: U({ race: 0, name: 'Knight', hp: 220, atk: 24, armor: 4, cd: 24, spd: 1.9, r: 380, ore: 100, aether: 25, time: 7, at: 'stable', tags: ['mounted', 'armored'] }),
+  knight: U({ move: 3, race: 0, name: 'Knight', hp: 220, atk: 24, armor: 4, cd: 24, spd: 1.9, r: 380, ore: 100, aether: 25, time: 7, at: 'stable', tags: ['mounted', 'armored'] }),
   chaplain: U({ race: 0, name: 'Chaplain', hp: 80, atk: 6, range: tiles(3.5), cd: 30, spd: 1.1, heal: 14, ore: 60, aether: 40, time: 6, at: 'chapel', tags: ['caster', 'healer'] }),
-  trebuchet: U({ race: 0, name: 'Trebuchet', hp: 140, atk: 50, armor: 1, range: tiles(7), cd: 80, spd: 0.6, r: 420, splash: 1.2, sight: 8, groundOnly: true, ore: 150, aether: 75, time: 10, at: 'workshop', tags: ['siege'], vs: { structure: 250 } }),
-  gryphon: U({ race: 0, name: 'Gryphon Rider', hp: 150, atk: 18, armor: 1, cd: 20, spd: 2.3, r: 380, ore: 125, aether: 75, time: 9, at: 'aerie', tags: ['flying', 'mounted'] }),
+  trebuchet: U({ move: 1, race: 0, name: 'Trebuchet', hp: 140, atk: 50, armor: 1, range: tiles(7), cd: 80, spd: 0.6, r: 420, splash: 1.2, sight: 8, groundOnly: true, ore: 150, aether: 75, time: 10, at: 'workshop', tags: ['siege'], vs: { structure: 250 } }),
+  gryphon: U({ move: 3, race: 0, name: 'Gryphon Rider', hp: 150, atk: 18, armor: 1, cd: 20, spd: 2.3, r: 380, ore: 125, aether: 75, time: 9, at: 'aerie', tags: ['flying', 'mounted'] }),
   // Verdant Brood
-  drone: U({ race: 1, name: 'Drone', hp: 40, atk: 4, cd: 22, spd: 2.5, r: 220, ore: 50, time: 3.5, at: 'hive', tags: ['worker', 'beast'] }),
+  drone: U({ move: 2, race: 1, name: 'Drone', hp: 40, atk: 4, cd: 22, spd: 2.5, r: 220, ore: 50, time: 3.5, at: 'hive', tags: ['worker', 'beast'] }),
   thornling: U({ race: 1, name: 'Thornling', hp: 55, atk: 9, cd: 16, spd: 1.6, r: 240, ore: 35, time: 2.5, at: 'pit', tags: ['beast', 'swarm'] }),
   spitter: U({ race: 1, name: 'Spitter', hp: 65, atk: 13, range: tiles(4), cd: 26, spd: 1.2, ore: 50, aether: 10, time: 4, at: 'pit', tags: ['beast', 'ranged'] }),
-  stalker: U({ race: 1, name: 'Stalker', hp: 90, atk: 22, cd: 18, spd: 2.1, ore: 75, aether: 25, time: 6, at: 'den', tags: ['beast', 'stealth'] }),
+  stalker: U({ move: 3, race: 1, name: 'Stalker', hp: 90, atk: 22, cd: 18, spd: 2.1, ore: 75, aether: 25, time: 6, at: 'den', tags: ['beast', 'stealth'] }),
   shaman: U({ race: 1, name: 'Root Shaman', hp: 85, atk: 7, range: tiles(3.5), cd: 30, spd: 1.1, heal: 12, ore: 50, aether: 50, time: 6, at: 'grove', tags: ['caster', 'healer'] }),
-  bramblehulk: U({ race: 1, name: 'Bramblehulk', hp: 340, atk: 20, armor: 3, cd: 30, spd: 0.8, r: 450, thorns: 4, ore: 175, aether: 50, time: 10, at: 'thicket', tags: ['beast', 'armored'] }),
-  wasps: U({ race: 1, name: 'Wasp Cloud', hp: 60, atk: 10, range: tiles(0.9), cd: 12, spd: 2.5, r: 260, ore: 50, aether: 25, time: 4, at: 'nest', tags: ['flying', 'swarm', 'beast'] }),
+  bramblehulk: U({ move: 1, race: 1, name: 'Bramblehulk', hp: 340, atk: 20, armor: 3, cd: 30, spd: 0.8, r: 450, thorns: 4, ore: 175, aether: 50, time: 10, at: 'thicket', tags: ['beast', 'armored'] }),
+  wasps: U({ move: 3, race: 1, name: 'Wasp Cloud', hp: 60, atk: 10, range: tiles(0.9), cd: 12, spd: 2.5, r: 260, ore: 50, aether: 25, time: 4, at: 'nest', tags: ['flying', 'swarm', 'beast'] }),
   // Hollow Court
-  acolyte: U({ race: 2, name: 'Acolyte', hp: 45, atk: 4, cd: 24, spd: 2.4, r: 220, ore: 50, time: 3.5, at: 'sanctum', tags: ['worker', 'spirit'] }),
+  acolyte: U({ move: 2, race: 2, name: 'Acolyte', hp: 45, atk: 4, cd: 24, spd: 2.4, r: 220, ore: 50, time: 3.5, at: 'sanctum', tags: ['worker', 'spirit'] }),
   husk: U({ race: 2, name: 'Husk', hp: 125, atk: 12, armor: 1, cd: 20, spd: 1.0, ore: 60, time: 4.5, at: 'forge', tags: ['construct', 'infantry'] }),
-  sentinel: U({ race: 2, name: 'Sentinel', hp: 240, atk: 15, armor: 3, range: tiles(4), cd: 28, spd: 0.8, r: 380, ore: 125, aether: 25, time: 8, at: 'forge', tags: ['construct', 'armored', 'ranged'] }),
-  wisp: U({ race: 2, name: 'Lantern Wisp', hp: 65, atk: 12, range: tiles(3.5), cd: 24, spd: 2.1, r: 240, ore: 60, aether: 40, time: 5, at: 'lantern', tags: ['flying', 'caster', 'ranged', 'spirit'] }),
-  shade: U({ race: 2, name: 'Shade', hp: 80, atk: 26, cd: 22, spd: 2.0, ore: 75, aether: 50, time: 6, at: 'gate', tags: ['stealth', 'spirit'] }),
+  sentinel: U({ move: 1, race: 2, name: 'Sentinel', hp: 240, atk: 15, armor: 3, range: tiles(4), cd: 28, spd: 0.8, r: 380, ore: 125, aether: 25, time: 8, at: 'forge', tags: ['construct', 'armored', 'ranged'] }),
+  wisp: U({ move: 3, race: 2, name: 'Lantern Wisp', hp: 65, atk: 12, range: tiles(3.5), cd: 24, spd: 2.1, r: 240, ore: 60, aether: 40, time: 5, at: 'lantern', tags: ['flying', 'caster', 'ranged', 'spirit'] }),
+  shade: U({ move: 3, race: 2, name: 'Shade', hp: 80, atk: 26, cd: 22, spd: 2.0, ore: 75, aether: 50, time: 6, at: 'gate', tags: ['stealth', 'spirit'] }),
   arcanist: U({ race: 2, name: 'Arcanist', hp: 75, atk: 20, range: tiles(5), cd: 40, spd: 0.9, splash: 1.0, ore: 75, aether: 75, time: 7, at: 'athenaeum', tags: ['caster'] }),
-  colossus: U({ race: 2, name: 'Colossus', hp: 420, atk: 45, armor: 4, range: tiles(1.2), cd: 50, spd: 0.5, r: 520, splash: 1.0, ore: 250, aether: 150, time: 14, at: 'vault', tags: ['construct', 'siege', 'armored'], vs: { structure: 200 } }),
+  colossus: U({ move: 1, race: 2, name: 'Colossus', hp: 420, atk: 45, armor: 4, range: tiles(1.2), cd: 50, spd: 0.5, r: 520, splash: 1.0, ore: 250, aether: 150, time: 14, at: 'vault', tags: ['construct', 'siege', 'armored'], vs: { structure: 200 } }),
 };
 export const UNIT_IDS = Object.keys(UNITS);
 // Ranged units and fliers (and towers) can hit fliers; melee ground units cannot.
@@ -157,7 +198,7 @@ export const WORKERS = ['peasant', 'drone', 'acolyte'];
  * Expand at a free base). tier: 0 hall, 1 first production, 2-3 tech, 9 tower.
  */
 let bIdx = 0;
-const B = (o) => Object.freeze({ idx: bIdx++, armor: 1, aether: 0, req: [], trains: [], atk: 0, range: 0, cd: 20, hall: false, ...o, buildTicks: sec(o.time), sightR: tiles(o.sight ?? 7) });
+const B = (o) => Object.freeze({ idx: bIdx++, armor: 1, aether: 0, req: [], trains: [], atk: 0, range: 0, cd: 20, hall: false, ...o, buildTicks: sec(o.time / 2) });
 export const BUILDINGS = {
   townhall: B({ race: 0, name: 'Town Hall', hall: true, tier: 0, hp: 1500, armor: 2, r: 1300, ore: 400, time: 30, trains: ['peasant'], atk: 8, range: tiles(5), cd: 20 }),
   barracks: B({ race: 0, name: 'Barracks', tier: 1, hp: 800, r: 1050, ore: 150, time: 15, req: ['townhall'], trains: ['pikeman', 'crossbow'] }),
@@ -189,20 +230,28 @@ export const HALLS = ['townhall', 'hive', 'sanctum'];
 /** Mineral node and aether geyser. */
 export const RES = Object.freeze({ ore: { amount: 1500, r: 450 }, gas: { amount: 2500, r: 600 } });
 
-// Status effects (ticks).
+// Status effects on squads (ticks).
 export const STATUS = Object.freeze({
-  haste: { name: 'Haste', color: '#7fe3ff' },     // +50% speed, attacks 25% faster, workers mine faster
+  haste: { name: 'Haste', color: '#7fe3ff' },     // marches 50% faster, attacks 25% faster; workers mine 50% faster
   rage: { name: 'Rage', color: '#ff6a4a' },       // +50% damage
-  shield: { name: 'Shield', color: '#ffe680' },   // absorbs damage (amount in e.shieldAmt)
-  stun: { name: 'Stunned', color: '#c0a0ff' },    // does nothing
-  burn: { name: 'Burning', color: '#ff9a3c' },    // 6 damage per second, ignores armour
-  slow: { name: 'Slowed', color: '#6aa0ff' },     // -40% speed
-  veil: { name: 'Veiled', color: '#b0b0d0' },     // cannot be targeted
+  shield: { name: 'Shield', color: '#ffe680' },   // absorbs damage (amount per unit in sq.shieldAmt)
+  stun: { name: 'Stunned', color: '#c0a0ff' },    // neither fights nor marches
+  burn: { name: 'Burning', color: '#ff9a3c' },    // 6 damage per unit per second, ignores armour
+  slow: { name: 'Slowed', color: '#6aa0ff' },     // marches 40% slower
+  veil: { name: 'Veiled', color: '#b0b0d0' },     // cannot be hit
 });
 
-// Army orders. DEFEND: gather at your defence point and fight what comes near.
-export const ORDERS = Object.freeze({ DEFEND: 0, ATTACK: 1, RETREAT: 2, HOLD: 3 });
-export const ORDER_NAMES = ['Defend', 'Attack', 'Fall back', 'Hold'];
+// Squad orders.
+//  DEFEND: stay (new squads defend where they are trained).
+//  ATTACK: march to the target zone, stopping to fight in any zone on the way
+//          that holds enemy units, workers or buildings; when the target is
+//          clear, on to the next zone you know holds enemy buildings.
+//  RETREAT: march home without stopping, then defend.
+//  RAID: like attack, but goes for workers first and heads home when they are gone.
+//  SCOUT: walk a route without fighting, seeing every zone on the way.
+//  WATCH: stand hidden in a zone and see it every tick.
+export const ORDERS = Object.freeze({ DEFEND: 0, ATTACK: 1, RETREAT: 2, RAID: 3, SCOUT: 4, WATCH: 5 });
+export const ORDER_NAMES = ['Defending', 'Attacking', 'Falling back', 'Raiding', 'Scouting', 'Watching'];
 
 export const RACES = [
   { name: 'Ironbound Legion', short: 'Legion', color: '#d8b25a', hall: 'townhall', worker: 'peasant', blurb: 'Drilled infantry, heavy horse, siege engines and gryphon riders. Upgrades that last all match.' },

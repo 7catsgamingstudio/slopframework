@@ -1,21 +1,24 @@
 // Muster client: menus, race pick, solo vs the CPU (offline), online 1v1 over
 // the lockstep relay (a CPU commands an empty side), watching two CPUs, the
-// isometric battlefield, and the planning interface: hand, plan queue with
-// fizzle preview, map targeting, the draft, deck viewer and Ready.
+// isometric battlefield (drawn from the display layer, under fog of war), and
+// the planning interface: hand, plan queue with fizzle preview, the draft,
+// deck counts and viewer, and Ready. Cards pick no targets: what they do is
+// decided by the logic layer from what your side knows.
 import {
   createApp, GameClient, identity, AccountWidget, LockstepSession, LocalLockstep, Texture, createTheme, defaultTheme,
   RoomList, drawOpenRooms,
 } from '../lib/slop/index.js';
 import {
-  musterSim, P_PLAN, P_BATTLE, planCheck, K_UNIT, K_BLDG, K_RES, baseAt, armyCount, workerCount, supplyOf, hallsOf, buildingsOf, findSite,
+  musterSim, P_PLAN, P_BATTLE, planCheck, armyCount, workerCount, supplyOf, hallsOf, buildingsOf, knownZone, isArmySq, workerSplit,
 } from './sim.js';
 import { encode, NO_PICK, MAX_PLAYS } from './cmd.js';
 import { CARDS } from './cards.js';
 import {
-  T, W, H, S, TICK_RATE, TICKS_PER_TURN, RACES, TEAM_COLORS, UNITS, BUILDINGS, ECON, MAX_ROUNDS, DIFFICULTY, ORDER_NAMES, STATUS, buildMap,
+  S, TICK_RATE, TICKS_PER_TURN, RACES, TEAM_COLORS, UNITS, BUILDINGS, ECON, MAX_ROUNDS, DIFFICULTY, ORDER_NAMES, STATUS, ZONE_COUNT, BATTLE,
 } from './defs.js';
 import { paintAtlas } from './art.js';
-import { View, Fx, drawWorld, eventsToFx, sprite, shown, alphaHex, txt } from './render.js';
+import { View, Fx, drawWorld, eventsToFx, sprite, alphaHex, txt } from './render.js';
+import { Display, zoneAt, zoneName } from './display.js';
 
 const theme = createTheme(defaultTheme, {
   colors: {
@@ -79,14 +82,16 @@ const sfx = {
 function newGame(kind, sess, slot, names) {
   const g = {
     kind, sess, slot, team: slot >= 0 && slot < 2 ? slot : -1, names,
-    view: new View(), fx: new Fx(),
-    plan: [], draft: NO_PICK, aim: -1, sent: false, deckView: false, menu: false,
+    view: new View(), fx: new Fx(), disp: new Display(), picks: [],
+    plan: [], draft: NO_PICK, sent: false, deckView: false, menu: false,
     msgs: [], drag: null, hover: null, result: null, reported: false, seenOver: false, fitted: false,
   };
   sess.on('tick', () => onTick(g));
   return g;
 }
 const viewTeam = (g) => (g.team >= 0 ? g.team : 0);
+/** The side whose fog of war applies (-1 when watching: see everything). */
+const fogTeam = (g) => g.team;
 
 function startSolo() {
   localStorage.setItem('muster.race', String(solo.race));
@@ -153,21 +158,28 @@ const nameOf = (g, team) => {
 
 function onTick(g) {
   const s = g.sess.state, now = app.time, live = g === G;
-  eventsToFx(s, g.fx, now, viewTeam(g), live ? sfx : null);
+  g.disp.events(s);
+  eventsToFx(s, g.fx, g.disp, now, fogTeam(g), live ? sfx : null);
   if (!live) return;
   for (const ev of s.events) {
     if (ev.k === 'plan') {
-      g.plan = []; g.draft = NO_PICK; g.aim = -1; g.sent = false;
+      g.plan = []; g.draft = NO_PICK; g.sent = false;
       if (ev.round > 1) sfx.plan();
     } else if (ev.k === 'battle') {
       // Hand positions changed: the plan is spent.
-      g.plan = []; g.aim = -1;
+      g.plan = [];
       sfx.battle();
       const mine = s.plays.filter((p) => p.team === g.team && !p.ok);
       for (const p of mine) pushMsg(`${CARDS[p.card].name} fizzled: ${p.reason}`, '#ff9a7a');
-      const theirs = s.plays.filter((p) => p.team !== g.team && p.ok).map((p) => CARDS[p.card].name);
-      if (g.team >= 0) pushMsg(theirs.length ? `Enemy played: ${theirs.join(', ')}` : 'The enemy played nothing.', TEAM_COLORS[1 - g.team]);
+      // What the enemy ordered stays hidden: only how many orders.
+      const theirs = s.plays.filter((p) => p.team !== g.team && p.ok).length;
+      if (g.team >= 0) pushMsg(theirs ? `The enemy gave ${theirs} order${theirs > 1 ? 's' : ''}.` : 'The enemy gave no orders.', TEAM_COLORS[1 - g.team]);
       g.revealAt = now;
+    } else if (ev.k === 'scout' && g.team >= 0) {
+      const q = s.squads.find((x) => x.id === ev.id);
+      if (q && q.team === g.team) pushMsg(`${UNITS[q.type].name} sent to ${q.order === 4 ? 'scout' : 'watch ' + zoneName(q.dest, g.team).toLowerCase()}.`, '#bcd6ff');
+    } else if (ev.k === 'bdie' && g.team >= 0 && ev.team === g.team) {
+      pushMsg(`Your ${BUILDINGS[ev.type].name} was destroyed (${zoneName(ev.zone, g.team).toLowerCase()}).`, '#ff9a7a');
     } else if (ev.k === 'left' && ev.team !== g.team) pushMsg(`${nameOf(g, ev.team)} left — the CPU takes command.`, '#ffe3a0');
     else if (ev.k === 'over' && !g.seenOver) {
       g.seenOver = true;
@@ -179,10 +191,8 @@ function onTick(g) {
 // --- the planning interface ----------------------------------------------------------------------------------
 
 const RACE_FRAME = ['#d8b25a', '#7bd36a', '#a98cff'];
-const TYPE_LABEL = { build: 'BUILD', train: 'TRAIN', research: 'RESEARCH', order: 'ORDER', tactic: 'TACTIC', meta: 'META' };
-const TYPE_GLYPH = { order: '⚑', tactic: '✦', meta: '❖', research: '⚒' };
-// Reasons that depend only on where a targeted card is aimed (checked again on the map).
-const TARGET_REASONS = new Set(['Off the map', 'Not on open ground', 'Something is in the way', 'Keep base sites free for town halls', 'Too far from your buildings', 'Pick a free base', 'Needs a target']);
+const TYPE_LABEL = { build: 'BUILD', train: 'TRAIN', research: 'RESEARCH', order: 'ORDER', tactic: 'TACTIC', meta: 'META', scout: 'SCOUT' };
+const TYPE_GLYPH = { order: '⚑', tactic: '✦', meta: '❖', research: '⚒', scout: '◉' };
 
 function reqText(card) {
   return card.req.map((r) => (r.bldg ? BUILDINGS[r.bldg].name : r.tag ? `${r.n > 1 ? r.n + ' ' : ''}${r.tag}` : 'an army')).join(', ');
@@ -270,7 +280,6 @@ function commit(g) {
   const plays = g.plan.filter((_, i) => chk.results[i].ok);
   g.sess.send(encode.commit(plays, g.draft));
   g.sent = true;
-  g.aim = -1;
   sfx.ready();
 }
 
@@ -303,39 +312,21 @@ function gameFrame(g, width, height, dt, interactive) {
     view.clamp();
   }
 
-  // World.
-  const [mx, my] = view.toWorld(p.x, p.y);
-  let aim = null;
-  const marks = [];
-  if (g.aim >= 0 && me) {
-    const card = CARDS[me.hand[g.aim]], f0 = card.fx[0];
-    let ax = Math.round(mx), ay = Math.round(my), r = 700, color = '#ff9a40';
-    if (card.target === 'base') {
-      // Snap to the nearest free base; show them all.
-      const map = buildMap();
-      for (const bs of map.bases) if (baseAt(s, bs.hall[0], bs.hall[1]) === bs.idx) marks.push({ x: bs.hall[0], y: bs.hall[1], r: 1300, color: '#80ff90' });
-      const bi = baseAt(s, ax, ay);
-      if (bi >= 0) { ax = map.bases[bi].hall[0]; ay = map.bases[bi].hall[1]; }
-      r = 1300; color = '#80ff90';
-    } else if (card.target === 'site') { r = BUILDINGS[f0.bldg].r; color = '#80ff90'; }
-    else { const f = card.fx.find((x) => x.radius); r = f ? f.radius * T : 900; if (f0.op === 'order') color = '#ffe3a0'; }
-    const chk = planCheck(s, g.team, [...g.plan, { hand: g.aim, x: ax, y: ay }]);
-    const res = chk.results[chk.results.length - 1];
-    aim = { x: ax, y: ay, r, color, ok: res.ok, why: res.reason };
-  }
+  // World: the display layer follows the logic layer; the renderer draws it under the viewer's fog.
+  g.disp.update(s, dt * (g.sess.speed || 1), g.sess.alpha ?? 1);
   let hover = null, hd = Infinity;
-  for (const e of s.ents) {
-    if (!e.alive || !shown(s, e, team)) continue;
-    const [sx, sy] = view.toScreen(e.x, e.y), big = e.kind === K_BLDG ? e.r / 400 : e.kind === K_RES ? 1.4 : 1;
-    const d = Math.hypot(sx - p.x, sy - 20 * view.zoom * Math.min(2, big) - p.y);
-    if (d < Math.max(14, 26 * view.zoom) * big && d < hd) { hd = d; hover = e; }
+  if (!g.overHud) {
+    for (const pk of g.picks) {
+      const d = Math.hypot(pk.sx - p.x, pk.sy - p.y);
+      if (d < pk.r && d < hd) { hd = d; hover = pk; }
+    }
+    if (!hover) {
+      const [wx, wy] = view.toWorld(p.x, p.y), z = zoneAt(wx, wy);
+      if (z >= 0) hover = { kind: 'zone', z };
+    }
   }
-  if (me && planning(g)) {
-    g.plan.forEach((pl, i) => { if (pl.x != null) marks.push({ x: pl.x, y: pl.y, n: i + 1, color: '#ffe3a0' }); });
-  }
-  drawWorld(b, s, view, atlas, { alpha: g.sess.alpha ?? 1, now, team, fx: g.fx, hover, aim, marks });
+  drawWorld(b, s, view, atlas, { alpha: g.sess.alpha ?? 1, now, team: fogTeam(g), fx: g.fx, disp: g.disp, hover, picks: g.picks });
   b.resetTransform();
-  for (const m of marks) { const [x, y] = view.toScreen(m.x, m.y); b.circle(x, y - 4, 10, '#e0ac3c'); txt(b, String(m.n), x, y + 1, { size: 12, weight: 900, align: 'center', color: '#1b1408' }); }
   if (g.kind === 'attract') return;
 
   // Frozen field overlay while planning.
@@ -346,10 +337,14 @@ function gameFrame(g, width, height, dt, interactive) {
   if (me && s.phase === P_PLAN && !s.over) drawDraft(g, b, width, height, top, cardW, handY);
   drawPlanList(g, b, width, handY);
   drawMessages(g, b, width, height, top);
-  if (hover && !g.overHud && g.aim < 0) drawUnitTip(g, b, hover, p.x, p.y, width);
+  // Zone details show once the pointer rests on a zone (or with Shift).
+  const hz = hover && hover.kind === 'zone' ? hover.z : -1;
+  if (hz !== g.hz || p.down || Math.hypot(p.x - (g.hzx || 0), p.y - (g.hzy || 0)) > 4) { g.hz = hz; g.hzAt = now; g.hzx = p.x; g.hzy = p.y; }
+  const rest = now - g.hzAt > 0.7 || input.isDown('ShiftLeft') || input.isDown('ShiftRight');
+  if (hover && !g.overHud && (hover.kind !== 'zone' || rest)) drawTip(g, b, hover, p.x, p.y, width, height);
   if (g.deckView && me) drawDeck(g, b, width, height);
 
-  // Map clicks: targeting, or drag to pan.
+  // Drag to pan.
   if (interactive && !g.overHud && !ui.wantsPointer) {
     if (p.pressed) g.drag = { x: p.x, y: p.y, cx: view.cx, cy: view.cy, moved: false };
     if (g.drag && p.down) {
@@ -362,13 +357,9 @@ function gameFrame(g, width, height, dt, interactive) {
         view.clamp();
       }
     }
-    if (p.released && g.drag && !g.drag.moved && aim && planning(g)) {
-      if (aim.ok) { addPlay(g, { hand: g.aim, x: aim.x, y: aim.y }); g.aim = -1; } else { sfx.error(); pushMsg(aim.why, '#ff9a7a'); }
-    }
   }
   if (p.released) g.drag = null;
-  if (interactive && (input.pressed('Mouse2') || input.pressed('Escape')) && g.aim >= 0) { g.aim = -1; sfx.cancel(); }
-  else if (interactive && input.pressed('Escape') && !g.deckView) g.menu = !g.menu;
+  if (interactive && input.pressed('Escape') && !g.deckView) g.menu = !g.menu;
   if (interactive && input.pressed('Escape') && g.deckView) g.deckView = false;
   if (interactive && !ui.wantsKeyboard && me && planning(g)) {
     for (let k = 0; k < Math.min(9, me.hand.length); k++) if (input.pressed('Digit' + (k + 1))) clickCard(g, k);
@@ -386,15 +377,8 @@ function clickCard(g, i) {
   const me = myPlayer(g);
   const j = g.plan.findIndex((pl) => pl.hand === i);
   if (j >= 0) { removePlay(g, j); return; }
-  const card = CARDS[me.hand[i]];
-  if (card.target !== 'none') {
-    // Check everything but the target first.
-    const chk = planCheck(g.sess.state, g.team, [...g.plan, { hand: i }]);
-    const r = chk.results[chk.results.length - 1];
-    if (!r.ok && !TARGET_REASONS.has(r.reason)) { sfx.error(); pushMsg(`${card.name}: ${r.reason}`, '#ff9a7a'); return; }
-    g.aim = g.aim === i ? -1 : i;
-    sfx.card();
-  } else addPlay(g, { hand: i });
+  void me;
+  addPlay(g, { hand: i });
 }
 
 function drawTopBar(g, b, width, top) {
@@ -408,14 +392,30 @@ function drawTopBar(g, b, width, top) {
     const P = s.players[t], w = compact ? width / 2 - 24 : Math.min(260, width * 0.22), x = i === 0 ? 14 : width - 14 - w;
     const al = i === 0 ? 'left' : 'right', tx = i === 0 ? x : x + w;
     txt(b, compact ? `${nameOf(g, t)} · ${RACES[P.race].short}` : `${nameOf(g, t)} · ${RACES[P.race].name}`, tx, 20, { size: compact ? 11 : 13, weight: 800, align: al, color: TEAM_COLORS[t], maxWidth: compact ? w : undefined });
-    // Strength of base: health of all buildings.
-    let hp = 0, max = 0;
-    for (const e of buildingsOf(s, t)) { hp += e.hp; max += e.maxHp; }
+    // Your side as it is; the enemy as your intel has it (fog of war).
+    const known = g.team >= 0 && t !== g.team;
+    let nb, nh, na, nw, hp = 0, max = 0, age = '';
+    if (known) {
+      nb = 0; nh = 0; na = 0; nw = 0;
+      let oldest = s.round;
+      for (let z = 0; z < ZONE_COUNT; z++) {
+        const k = knownZone(s, g.team, z);
+        if (!k) continue;
+        for (const kb of k.bldgs) { nb++; if (BUILDINGS[kb.type].hall) nh++; hp += kb.pct; max += 100; }
+        for (const kq of k.squads) if (!UNITS[kq.type].tags.includes('worker')) na += kq.n;
+        nw += k.workers;
+        if (k.bldgs.length && !s.vis[g.team][z]) oldest = Math.min(oldest, k.round);
+      }
+      age = oldest < s.round ? ` · seen r${oldest}` : '';
+    } else {
+      for (const e of buildingsOf(s, t)) { hp += e.hp; max += e.maxHp; }
+      nb = buildingsOf(s, t).length; nh = hallsOf(s, t).length; na = armyCount(s, t); nw = workerCount(s, t);
+    }
     b.rect(x, 28, w, 10, '#000000aa', 3);
-    if (max) b.rect(x, 28, w * hp / max, 10, TEAM_COLORS[t], 3);
-    const nb = buildingsOf(s, t).length, nh = hallsOf(s, t).length, na = armyCount(s, t), nw = workerCount(s, t);
-    const info = compact ? `${nh}h ${nb}b · ${na} army · ${nw}w` : `${nh} hall${nh === 1 ? '' : 's'} · ${nb} buildings · ${na} army · ${nw} workers`;
-    txt(b, info, tx, 52, { size: 11, color: '#c8bca4', align: al });
+    if (max) b.rect(x, 28, w * hp / max, 10, alphaHex(TEAM_COLORS[t], known ? 0.6 : 1), 3);
+    const q = known ? '≥' : '';
+    const info = compact ? `${q}${nh}h ${q}${nb}b · ${q}${na} army · ${q}${nw}w` : `${known ? 'Known: ' : ''}${nh} hall${nh === 1 ? '' : 's'} · ${nb} buildings · ${na} army · ${nw} workers${age}`;
+    txt(b, info, tx, 52, { size: 11, color: '#c8bca4', align: al, maxWidth: compact ? w : undefined });
     if (s.phase === P_PLAN && t !== g.team && g.team >= 0 && !compact) txt(b, P.committed ? 'READY' : 'planning…', i === 0 ? x + w + 10 : x - 10, 37, { size: 11, weight: 800, align: i === 0 ? 'left' : 'right', color: P.committed ? '#80ff90' : '#a89a80' });
   });
   // Round and phase.
@@ -454,9 +454,8 @@ function drawHand(g, b, width, height, cw, ch, handY) {
   txt(b, 'supply', bx + 80, by + 30, { size: 9, color: '#a89a80' });
   txt(b, 'ACTIONS', bx + 140, by + 12, { size: 9, weight: 900, color: '#a89a80' });
   for (let i = 0; i < Math.max(ap, ECON.actions); i++) b.rect(bx + 140 + i * 16, by + 20, 12, 18, i < ap ? '#e0ac3c' : '#3a3024', 3);
-  // Deck button (in the box on narrow screens).
-  const dr = compact ? { x: bx + 178, y: by + 2, w: 46, h: 40 } : { x: bx + 240, y: by + 6, w: 120, h: 34 };
-  if (hudButton(b, g, dr, compact ? 'Deck' : `Deck ${me.deck.length} · Disc ${me.discard.length}`, { size: 11 })) g.deckView = !g.deckView;
+  // The deck: draw pile, discard pile and total, always in view; click (or Tab) to see the cards.
+  drawDeckWidget(g, b, me, compact ? { x: width - 140, y: handY - 104, w: 130, h: 40 } : { x: bx + 240, y: by, w: 150, h: 44 });
   // Cards.
   const gap = 8, total = n * cw + (n - 1) * gap, avail = width - 28;
   const step = total > avail ? (avail - cw) / Math.max(1, n - 1) : cw + gap;
@@ -473,12 +472,12 @@ function drawHand(g, b, width, height, cw, ch, handY) {
     if (plan && pi < 0) {
       const c = planCheck(s, g.team, [...g.plan, { hand: i }]);
       const r = c.results[c.results.length - 1];
-      if (!r.ok && !TARGET_REASONS.has(r.reason)) err = r.reason;
+      if (!r.ok) err = r.reason;
     } else if (plan && pi >= 0 && !chk.results[pi].ok) err = chk.results[pi].reason;
     const lift = i === over ? 22 : pi >= 0 ? 14 : 0;
     const big = i === over ? 1.12 : 1;
     const w = cw * big, h = ch * big, x = x0 + i * step - (w - cw) / 2, y = handY - lift - (h - ch);
-    drawCardFace(b, card, x, y, w, h, { race: me.race, dim: !plan, err, num: pi >= 0 ? pi + 1 : 0, glow: g.aim === i ? '#ff9a40' : pi >= 0 ? '#e0ac3c' : '' });
+    drawCardFace(b, card, x, y, w, h, { race: me.race, dim: !plan, err, num: pi >= 0 ? pi + 1 : 0, glow: pi >= 0 ? '#e0ac3c' : '' });
   }
   if (over >= 0 && p.pressed && plan) clickCard(g, over);
   // Ready.
@@ -489,11 +488,26 @@ function drawHand(g, b, width, height, cw, ch, handY) {
       if (hudButton(b, g, rr, label, { primary: true, size: 15 })) commit(g);
     } else hudButton(b, g, rr, 'Waiting…', { disabled: true });
   }
-  if (g.aim >= 0) {
-    const card = CARDS[me.hand[g.aim]];
-    const where = card.target === 'site' ? 'click where to build' : card.target === 'base' ? 'click a free base' : 'click the battlefield to target';
-    txt(b, `${card.name}: ${where} · right-click or Esc to cancel`, width / 2, handY - 30, { size: 14, weight: 800, align: 'center', color: '#ffc870' });
-  }
+}
+
+/** Draw pile · discard · total, as a button that opens the deck viewer. */
+function drawDeckWidget(g, b, me, r) {
+  const p = input.pointer, over = inside(p, r);
+  if (over) g.overHud = true;
+  b.rect(r.x, r.y, r.w, r.h, over ? '#2e271dee' : '#17130ee8', 8);
+  b.rectOutline(r.x, r.y, r.w, r.h, '#e8c87a44', 1, 8);
+  const total = me.deck.length + me.discard.length + me.hand.length;
+  const col = (v, label, x) => {
+    txt(b, String(v), x, r.y + r.h / 2 + 2, { size: 16, weight: 900, align: 'center', color: '#fff2d0' });
+    txt(b, label, x, r.y + r.h - 4, { size: 8, weight: 800, align: 'center', color: '#a89a80' });
+  };
+  const k = r.w / 3;
+  col(me.deck.length, 'DRAW', r.x + k * 0.5);
+  col(me.discard.length, 'DISCARD', r.x + k * 1.5);
+  col(total, 'DECK', r.x + k * 2.5);
+  b.rect(r.x + k, r.y + 6, 1, r.h - 12, '#e8c87a33');
+  b.rect(r.x + k * 2, r.y + 6, 1, r.h - 12, '#e8c87a33');
+  if (over && p.pressed) g.deckView = !g.deckView;
 }
 
 function drawDraft(g, b, width, height, top, cw, handY) {
@@ -528,7 +542,8 @@ function drawPlanList(g, b, width, handY) {
     const chk = planCheck(s, g.team, g.plan);
     lines = g.plan.map((pl, i) => ({ text: `${i + 1}. ${CARDS[me.hand[pl.hand]].name}`, sub: chk.results[i].ok ? costText(chk.results[i].cost) : chk.results[i].reason, ok: chk.results[i].ok, i }));
   } else if (s.phase === P_BATTLE && s.plays.length && app.time - (g.revealAt || 0) < 8) {
-    lines = s.plays.map((pl) => ({ text: CARDS[pl.card].name, sub: pl.ok ? '' : pl.reason, ok: pl.ok, team: pl.team }));
+    // Your orders this round; the enemy's only when watching.
+    lines = s.plays.filter((pl) => g.team < 0 || pl.team === g.team).map((pl) => ({ text: CARDS[pl.card].name, sub: pl.ok ? '' : pl.reason, ok: pl.ok, team: pl.team }));
     if (lines.length > 12) lines = lines.slice(0, 12);
   }
   if (!lines.length) return;
@@ -555,31 +570,59 @@ function drawMessages(g, b, width, height, top) {
   });
 }
 
-function drawUnitTip(g, b, e, px, py, width) {
-  const s = g.sess.state;
-  if (e.kind === K_RES) {
-    const lines = [`${e.hp} left`];
-    return tip(b, e.type === 'gas' ? 'Aether geyser' : 'Ore crystals', lines, '#9ff0ff', px, py, width);
+function drawTip(g, b, h, px, py, width, height) {
+  const s = g.sess.state, team = fogTeam(g), lines = [];
+  if (h.kind === 'squad') {
+    const q = h.ref, U = UNITS[q.type];
+    lines.push(`${q.n} × ${U.name} · ${Math.max(0, q.hp)} / ${q.unitHp * q.n} hp`);
+    lines.push(`${q.atk} dmg${U.heal ? ' (heals)' : ''} · ${q.armor} armour · ${U.range > 1500 ? 'ranged' : 'melee'} · moves ${U.move} zone${U.move > 1 ? 's' : ''} a round`);
+    lines.push(`${U.tags.join(', ')}${U.tags.includes('flying') ? '' : !U.groundOnly && (U.tags.includes('ranged') || U.range >= 2000) ? ' · hits fliers' : ''}`);
+    if (team < 0 || q.team === team) {
+      const where = q.next >= 0 ? `marching to ${zoneName(q.next, team).toLowerCase()}` : `in ${zoneName(q.zone, team).toLowerCase()}`;
+      lines.push(`${ORDER_NAMES[q.order]}${q.order !== 0 && q.dest !== q.zone ? ` → ${zoneName(q.dest, team).toLowerCase()}` : ''} · ${where}`);
+    }
+    const st = Object.keys(q.st).filter((k) => q.st[k] > 0).map((k) => `${STATUS[k].name} ${Math.ceil(q.st[k] / S)}s`);
+    if (st.length) lines.push(st.join(' · '));
+    return tip(b, U.name + (q.n > 1 ? ' squad' : ''), lines, TEAM_COLORS[q.team], px, py, width);
   }
-  const name = e.kind === K_UNIT ? UNITS[e.type].name : BUILDINGS[e.type].name;
-  const lines = [`${e.hp} / ${e.maxHp} hp${e.atk ? ` · ${e.atk} dmg` : ''} · ${e.armor} armor`];
-  if (e.kind === K_BLDG) {
-    const B = BUILDINGS[e.type];
-    if (!e.done) lines.push(`Under construction · ${Math.round(100 * e.prog / B.buildTicks)}%`);
+  if (h.kind === 'bldg' || h.kind === 'ghost') {
+    const e = h.ref, B = BUILDINGS[e.type];
+    if (h.kind === 'ghost') {
+      lines.push(`Last seen round ${h.k.round}${e.done ? '' : ' (being built)'} · ${e.pct}% health`);
+      lines.push('Out of sight: scout to see it now.');
+      return tip(b, B.name, lines, TEAM_COLORS[h.team], px, py, width);
+    }
+    lines.push(`${e.hp} / ${e.maxHp} hp · ${B.armor} armour${B.atk ? ` · fires ${B.atk} dmg, detects` : ''}`);
+    if (!e.started) lines.push('Site: waiting for the builder');
+    else if (!e.done) lines.push(`Under construction · ${Math.round(100 * e.prog / B.buildTicks)}%`);
     if (B.trains.length) lines.push(`Trains ${B.trains.map((u) => UNITS[u].name).join(', ')}`);
-    if (e.queue.length) lines.push(`Queue: ${e.queue.map((u) => UNITS[u].name).join(', ')}`);
+    if (e.queue.length && (team < 0 || e.team === team)) lines.push(`Queue: ${e.queue.map((it) => `${it.n} ${UNITS[it.unit].name}`).join(', ')}`);
+    if (B.tier === 9) lines.push('Shows the zones next to it');
     const unlocks = Object.keys(BUILDINGS).filter((k) => BUILDINGS[k].req.includes(e.type)).map((k) => BUILDINGS[k].name);
     if (unlocks.length) lines.push(`Unlocks ${unlocks.join(', ')}`);
+    return tip(b, B.name, lines, TEAM_COLORS[e.team], px, py, width);
   }
-  if (e.kind === K_UNIT && e.tags.includes('worker')) {
-    lines.push(e.job === 2 ? 'Building' : e.carry ? `Carrying ${e.carry} ${e.carryGas ? 'aether' : 'ore'}` : 'Mining');
-  } else if (e.kind === K_UNIT) {
-    lines.push(`${e.tags.join(', ')}${e.flying ? '' : e.air ? ' · hits fliers' : ''}`);
-    lines.push(`Order: ${ORDER_NAMES[e.order]}${e.hidden ? ' · stealthed' : ''}`);
-    const st = Object.keys(e.st).filter((k) => e.st[k] > 0).map((k) => `${STATUS[k].name} ${Math.ceil(e.st[k] / S)}s`);
-    if (st.length) lines.push(st.join(' · '));
+  // A zone.
+  const z = h.z, Z = s.zones[z];
+  lines.push(`${Z.ore} ore · ${Z.gas} aether left`);
+  for (let t = 0; t < 2; t++) {
+    if (team >= 0 && t !== team) continue;
+    if (!Z.workers[t]) continue;
+    const sp = workerSplit(s, t, z);
+    lines.push(`${team < 0 ? (t ? 'Red' : 'Blue') + ': ' : 'Yours: '}${Z.workers[t]} workers (${sp.ore} ore, ${sp.gas} aether${sp.idle ? `, ${sp.idle} idle` : ''})`);
   }
-  tip(b, name, lines, TEAM_COLORS[e.team], px, py, width);
+  if (team >= 0) {
+    const k = knownZone(s, team, z);
+    if (s.vis[team][z]) lines.push('In sight');
+    else if (!k || !k.at) lines.push(k ? 'Not seen since the start' : 'Never scouted');
+    else lines.push(`Last seen round ${k.round}`);
+    if (k && (k.squads.length || k.workers)) {
+      const army = k.squads.filter((x) => !UNITS[x.type].tags.includes('worker')).map((x) => `${x.n} ${UNITS[x.type].name}`).join(', ');
+      lines.push(`Enemy: ${army || 'no army'}${k.workers ? ` · ${k.workers} workers` : ''}`);
+    }
+  }
+  void height;
+  tip(b, zoneName(z, team), lines, '#e8dcc4', px, py, width);
 }
 function tip(b, name, lines, color, px, py, width) {
   const w = 270, h = 26 + lines.length * 16;
@@ -742,13 +785,14 @@ function lobbyScreen() {
 function howScreen(onBack) {
   ui.panel('how', { w: 700, title: 'How to Play' }, () => {
     const L = (t) => ui.label(t, { size: 13, dim: true });
-    L('Build a base and an army, then destroy every enemy building. Your workers mine ore and aether on their own; your army fights on its own. Every 20 seconds the field freezes and you give orders with cards. After 30 rounds, the side with more left standing wins.');
-    L('Cards are orders, not magic. Build cards send a worker to raise a building where you click (near your other buildings). Train cards queue units at the building that trains them; they come out during the battle. Expand sends a worker to raise a town hall at a free base. Every card is paid in ore and aether when it resolves.');
-    L('Tech: each race has a tree of buildings. A Barracks unlocks the Stable and Chapel, the Stable the Siege Workshop, and so on; unique units need their building finished first. Tactics need the army on the field: a Volley needs 3 ranged units, Bombardment a siege engine.');
-    L('Actions: you may give 3 orders a round; free cards (Multitask, Council, Echo…) take none, and Multitask gives more. Both plans resolve together, alternating one card each (the first side swaps every round): a card that is no longer possible fizzles at no cost.');
-    L('Deck-building: you draw a fresh hand of 6 each round, and pick one of three draft cards, which joins your deck. Tab shows your deck.');
-    L('Units act by fixed rules: workers mine the least busy crystals at bases with a town hall (aether once you have 8); healers heal the most wounded ally; fighters keep their target, prefer units over buildings, and otherwise follow the army order — Defend (hold in front of your foremost town hall), Attack (march to the point, then on to the nearest enemy building). Melee ground units cannot hit fliers.');
-    L('Controls: click a card (or 1–9) to add it to the plan, click it again to remove · targeted cards: click the battlefield · Enter/Space: Ready · drag, WASD or arrows to pan, wheel to zoom · hover anything for details.');
+    L('Build a base and an army, then destroy every enemy building. Your workers mine on their own and your army fights on its own: every round the field freezes and you give orders with cards, then a 10-second battle plays them out. After 30 rounds, the side with more left standing wins.');
+    L('The map is seven zones: your main, natural and third, the centre, and the enemy\'s three. Roads join them; each unit is in one zone at a time and marches a number of zones a round (knights and fliers fast, siege slow). Each zone has room for a few buildings around its town-hall spot.');
+    L('Cards are orders and pick no targets. Build sends a worker to raise the building in your base; Train queues units at the building that trains them; Expand sends a worker to the nearest free base; Attack sends the army at the nearest place you know holds enemy buildings; raids go for workers you know about. Every card is paid when it resolves.');
+    L('Fog of war: you see only zones where you have something (towers also see next door). Elsewhere you see what you saw last, and when. Scouting matters: Scout sends a worker to the enemy main and back; other cards sweep the map with fast units or post hidden watchers. Stealthed units and watchers can only be seen and hit where the enemy has a detector (towers, town halls, casters).');
+    L('Battles follow Lanchester\'s laws. In a zone with both sides, every ranged unit fires each exchange, so their losses inflict grow with numbers (the square law: concentrate them). Melee units fight only along the frontage, one-on-one (the linear law). Damage is attack minus armour (at least a fifth), with bonuses; units in a squad share its health, and units fall as it drops.');
+    L('Actions: 2 orders a round; free cards (Multitask, Council, Echo…) take none, and Multitask gives more. Both plans resolve together, alternating one card each: a card no longer possible fizzles at no cost. You see how many orders the enemy gave, not which.');
+    L('Deck-building: a fresh hand of 5 each round, and one of three draft cards joins your discard pile. The deck box shows your draw pile, discard and deck size (Tab shows the cards).');
+    L('Controls: click a card (or 1–9) to add it to the plan, click it again to remove · Enter/Space: Ready · drag, WASD or arrows to pan, wheel to zoom · hover a squad, building or zone (rest, or hold Shift) for details.');
     if (ui.button('Back') || ui.back()) onBack();
   });
 }
@@ -772,7 +816,7 @@ function attractFrame(width, height, dt) {
   app.batch.rect(0, 0, width, height, '#0a0806a0');
 }
 
-/** @type {any} */ (window).__muster = { client, get G() { return G; }, get screen() { return screen; }, go: (v) => { screen = v; }, startSolo, startWatch, solo, encode, app, findSite };
+/** @type {any} */ (window).__muster = { client, get G() { return G; }, get screen() { return screen; }, go: (v) => { screen = v; }, startSolo, startWatch, solo, encode, app };
 
 connect();
 

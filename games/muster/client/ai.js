@@ -1,177 +1,164 @@
 // Muster CPU commander. Runs inside the sim (deterministic: integer scores,
-// the sim's RNG, ties by hand position), once per planning phase. It values
-// each card by a build-order heuristic — workers until the halls are busy,
-// a production building first, then tech, expansions when rich, units when
-// affordable, attacks when it is stronger or late, tactics on clumps — and
+// ties by hand position), once per planning phase. It sees only what a human
+// would: its own side, and of the enemy what its intel says (fog of war). It
+// values each card by a build-order heuristic — workers until the halls are
+// busy, a production building first, then tech, expansions when rich, units
+// when affordable, scouting when its intel is stale, attacks when it thinks
+// it is stronger (or late), raids on known workers, tactics in a fight — and
 // adds the best playable card until nothing is worth playing; then it drafts
 // cards that fit the buildings it owns.
-import { T, W, H, UNITS, BUILDINGS, ORDERS, DIFFICULTY } from './defs.js';
+import { UNITS, BUILDINGS, ORDERS, DIFFICULTY, ZONE_COUNT } from './defs.js';
 import { CARDS } from './cards.js';
 import {
-  planCheck, tagCount, armyCount, workerCount, hallsOf, buildingsOf, hasBuilding, K_UNIT, K_BLDG, dist2, findSite, freeBases, supplyOf,
+  planCheck, tagCount, armyCount, workerCount, hallsOf, buildingsOf, hasBuilding, supplyOf, knownZone, mainOf,
+  raidTarget, fightZone, watchZones, isArmySq,
 } from './sim.js';
-import { buildMap } from './defs.js';
 import { NO_PICK } from './cmd.js';
 
 const O = ORDERS;
 const div = (a, b) => Math.trunc(a / b);
+const unitValue = (type, n) => { const U = UNITS[type]; return n * (div(U.hp, 2) + div(U.atk * 200, U.cd)); };
 
-/** Rough army strength: health plus damage rate. */
+/** Rough strength of a side's army. */
 export function strength(s, team) {
   let v = 0;
-  for (const e of s.ents) if (e.alive && e.kind === K_UNIT && e.team === team && !e.tags.includes('worker')) v += e.hp + div(e.atk * 200, e.cd);
+  for (const q of s.squads) if (q.alive && q.team === team && isArmySq(q)) v += div(unitValue(q.type, q.n) * q.hp, q.unitHp * q.n || 1);
   return v;
 }
-
-/** The enemy unit with the most enemy units within r, and that count. */
-function clump(s, team, r) {
-  let best = null, bn = 0;
-  const R2 = r * r;
-  for (const e of s.ents) {
-    if (!e.alive || e.kind !== K_UNIT || e.team === team) continue;
-    let n = 0;
-    for (const o of s.ents) if (o.alive && o.kind === K_UNIT && o.team !== team && dist2(e, o) <= R2) n++;
-    if (n > bn) { bn = n; best = e; }
+/** What `team` believes the enemy army is worth: the sum of its latest intel per zone. */
+export function knownStrength(s, team) {
+  let v = 0;
+  for (let z = 0; z < ZONE_COUNT; z++) { const k = knownZone(s, team, z); if (k) for (const q of k.squads) if (!UNITS[q.type].tags.includes('worker')) v += unitValue(q.type, q.n); }
+  return v;
+}
+/** Rounds since `team` last saw the enemy main. */
+function staleness(s, team) {
+  const k = s.intel[team][mainOf(1 - team)];
+  return k && k.at > 0 ? s.round - k.round : s.round;
+}
+const count = (s, team, type) => buildingsOf(s, team).filter((b) => b.type === type).length + s.bldgs.filter((b) => b.alive && b.team === team && !b.started && b.type === type).length;
+/** Enemy army seen in one of our town-hall zones while our army is elsewhere. */
+function homeThreat(s, team) {
+  for (const b of hallsOf(s, team)) {
+    if (!s.vis[team][b.zone]) continue;
+    const foes = s.squads.some((q) => q.alive && q.team !== team && q.zone === b.zone && isArmySq(q));
+    const ours = s.squads.some((q) => q.alive && q.team === team && q.zone === b.zone && isArmySq(q));
+    if (foes && !ours) return true;
   }
-  return best ? { x: best.x, y: best.y, n: bn } : null;
+  return false;
 }
+const scouting = (s, team) => s.squads.some((q) => q.alive && q.team === team && q.order === O.SCOUT);
 
-/** The enemy building nearest our main: where an attack heads. */
-function attackPoint(s, team) {
-  const home = hallsOf(s, team)[0] || buildingsOf(s, team)[0];
-  let best = null, bd = Infinity;
-  for (const e of s.ents) if (e.alive && e.kind === K_BLDG && e.team !== team) { const d = home ? dist2(e, home) : 0; if (d < bd) { bd = d; best = e; } }
-  return best ? { x: best.x, y: best.y } : { x: W * T / 2, y: H * T / 2 };
-}
-
-/** The free base nearest our main hall. */
-function nextBase(s, team, taken) {
-  const home = hallsOf(s, team)[0] || buildingsOf(s, team)[0];
-  if (!home) return null;
-  const map = buildMap();
-  let best = null, bd = Infinity;
-  for (const i of freeBases(s)) {
-    if (taken.includes(i)) continue;
-    const h = { x: map.bases[i].hall[0], y: map.bases[i].hall[1] }, d = dist2(h, home);
-    if (d < bd) { bd = d; best = { x: h.x, y: h.y, base: i }; }
-  }
-  return best;
-}
-
-function owned(s, team, type, sites) {
-  return s.ents.some((e) => e.alive && e.kind === K_BLDG && e.team === team && e.type === type) || sites.includes(type);
-}
-
-/**
- * Value of a card for side `team` now (0 = not worth playing) and where to
- * aim it. plan: what this plan already holds.
- */
+/** Value of a card for side `team` now (0 or null = not worth playing). plan: what this plan already holds. */
 function value(s, team, card, plan) {
   const P = s.players[team], smart = DIFFICULTY[s.diff].smart, f = card.fx[0];
-  const workers = workerCount(s, team) + plan.workers, halls = hallsOf(s, team).length;
-  const army = armyCount(s, team), mine = strength(s, team), foe = strength(s, 1 - team);
+  const workers = workerCount(s, team) + plan.workers, halls = hallsOf(s, team).length + (plan.expand ? 1 : 0);
+  const army = armyCount(s, team), mine = strength(s, team) + plan.power, foe = knownStrength(s, team);
   const rich = P.ore - plan.ore > 400;
+  const stale = staleness(s, team);
   switch (f.op) {
     case 'workers':
-      if (supplyOf(s, team) + plan.units >= 70) return null;
-      return workers < 14 * halls + 4 && workers < 40 ? { v: workers < 12 ? 90 : 55 } : null;
+      if (supplyOf(s, team) + plan.units >= 66) return 0;
+      return workers < 14 * halls + 2 && workers < 44 ? (workers < 12 ? 90 : 55) : 0;
     case 'expand': {
-      if (plan.expand || halls >= 4) return null;
-      const b = nextBase(s, team, []);
-      if (!b) return null;
-      const want = halls < 2 ? (s.round >= 4 || rich ? 70 : 20) : rich && workers >= 14 * halls - 2 ? 50 : 5;
-      return { v: want, x: b.x, y: b.y };
+      if (plan.expand || halls >= 4) return 0;
+      if (halls < 2) return s.round >= 4 || rich ? 70 : 15;
+      return rich && workers >= 13 * halls ? 50 : 5;
     }
     case 'build': {
-      const B = BUILDINGS[f.bldg];
+      const B = BUILDINGS[f.bldg], n = count(s, team, f.bldg) + plan.sites.filter((t) => t === f.bldg).length;
       if (B.tier === 9) {
-        if (owned(s, team, f.bldg, plan.sites) && (!smart || foe < mine * 2 || buildingsOf(s, team).filter((e) => e.type === f.bldg).length >= halls)) return null;
-        if (s.round < 6) return null;
-        const p = findSite(s, team, f.bldg);
-        return p ? { v: foe > mine ? 35 : 12, ...p } : null;
+        if (s.round < 6 || n >= (smart ? halls : 1)) return 0;
+        return foe > mine ? 35 : 15;
       }
-      const count = s.ents.filter((e) => e.alive && e.kind === K_BLDG && e.team === team && e.type === f.bldg).length + plan.sites.filter((t) => t === f.bldg).length;
-      let v;
-      if (B.tier === 1) v = count === 0 ? 100 : count === 1 && workers >= 16 ? 45 : count < halls + 1 && rich ? 30 : 0;
-      else v = count > 0 ? 0 : s.round >= 3 + B.tier * 2 ? (smart ? 60 : 40) - B.tier * 5 : 0;
-      if (!v) return null;
-      const p = findSite(s, team, f.bldg);
-      return p ? { v, ...p } : null;
+      if (B.tier === 1) return n === 0 ? 100 : n === 1 && workers >= 16 ? 45 : n < halls + 1 && rich ? 30 : 0;
+      return n > 0 ? 0 : s.round >= 2 + B.tier * 2 ? (smart ? 60 : 40) - B.tier * 5 : 0;
     }
     case 'train': {
-      if (supplyOf(s, team) + plan.units >= 78) return null;
+      if (supplyOf(s, team) + plan.units >= 78) return 0;
       let n = 0, cost = 0;
       for (const g of card.fx) if (g.op === 'train') { n += g.n; cost += UNITS[g.unit].ore + UNITS[g.unit].aether; }
-      // Prefer the strongest the tech allows; keep some ore for workers early.
       const tier = Math.max(...card.req.map((r) => (r.bldg ? BUILDINGS[r.bldg].tier : 1)));
       let v = 40 + tier * 8 + div(cost, 40 * n);
       if (workers < 10 && s.round < 4) v -= 25;
-      return { v };
+      if (rich) v += div(cost * n, 100);
+      return v;
     }
-    case 'research':
-      return army >= 6 && smart ? { v: 45 } : army >= 10 ? { v: 30 } : null;
-    case 'order': {
-      if (f.order === O.ATTACK) {
-        const late = s.round >= 10, big = army >= 18;
-        const attacking = P.stance.o === O.ATTACK;
-        if (attacking && mine > div(foe * 3, 5)) return null;
-        if (mine > div(foe * 13, 10) && (big || late || mine > foe * 2) && army >= 6) return { v: 80, ...attackPoint(s, team) };
-        return null;
-      }
-      // Fall back when losing an attack.
-      if (P.stance.o === O.ATTACK && mine * 10 < foe * 7) return { v: 75 };
-      return null;
+    case 'research': return army >= 6 && smart ? 45 : army >= 10 ? 30 : 0;
+    case 'scout':
+      if (plan.scout || scouting(s, team)) return 0;
+      return s.round >= 2 && stale >= (smart ? 3 : 5) ? 65 : 0;
+    case 'watch': return s.round >= 4 && watchZones(s, team, 1).length && P.aether - plan.aether >= 0 ? (smart ? 35 : 15) : 0;
+    case 'reveal': return stale >= 2 && army >= 8 ? 40 : 0;
+    case 'attack': {
+      if (plan.attack || army < 6) return 0;
+      const attacking = P.stance.o === O.ATTACK;
+      if (attacking) return 0;
+      // Do not trust old intel: unknown means assume a guard of a few units a round.
+      const guess = stale >= 4 ? imax(foe, s.round * 300) : foe;
+      if (mine > div(guess * 13, 10) && (army >= 16 || s.round >= 10 || mine > guess * 2)) return 80;
+      if (s.round >= 14 && mine * 10 >= guess * 9 && army >= 12) return 80;
+      if (s.round >= 20 || supplyOf(s, team) >= 74) return 80;
+      return 0;
     }
+    case 'fallback': {
+      if (P.stance.o !== O.ATTACK) return 0;
+      if (homeThreat(s, team)) return 85;
+      return mine * 10 < foe * 7 ? 75 : 0;
+    }
+    case 'raid': return raidTarget(s, team) >= 0 && tagCount(s, team, f.tag) >= 3 && P.stance.o !== O.ATTACK ? 50 : 0;
     case 'strike': case 'hex': {
-      const c = clump(s, team, (f.radius || 2) * T);
-      const need = f.op === 'strike' ? 4 : 3;
-      return c && c.n >= need ? { v: 40 + c.n * (smart ? 8 : 5), x: c.x, y: c.y } : null;
+      const z = fightZone(s, team, f.tag);
+      if (z < 0) return 0;
+      let n = 0;
+      for (const q of s.squads) if (q.alive && q.team !== team && q.zone === z) n += q.n;
+      return n >= 4 ? 40 + n * (smart ? 6 : 4) : 0;
     }
     case 'status': {
-      if (f.tag === 'worker') return workers >= 12 ? { v: 30 } : null;
-      const near = clump(s, team, 6 * T);
-      return near && near.n >= 4 ? { v: 45 } : null;
+      if (f.tag === 'worker') return workers >= 12 ? 30 : 0;
+      return P.stance.o === O.ATTACK && army >= 6 ? 45 : 0;
     }
-    case 'heal': return null;
-    case 'draw': return { v: 35 };
-    case 'actions': return { v: 70 };
-    case 'draftMore': return { v: 25 };
-    case 'echo': return P.ore - plan.ore > 300 ? { v: 30 } : null;
-    case 'sacrifice': return P.ore - plan.ore < 50 && tagCount(s, team, f.tag) >= 10 ? { v: 30 } : null;
+    case 'heal': return P.stance.o === O.ATTACK && army >= 6 ? 30 : 0;
+    case 'draw': return 35;
+    case 'actions': return 70;
+    case 'draftMore': return 25;
+    case 'echo': return P.ore - plan.ore > 300 ? 30 : 0;
   }
-  return null;
+  return 0;
 }
+const imax = (a, b) => (a > b ? a : b);
 
 /** The CPU's commit for this planning phase: {plays, draft}. */
 export function aiPlan(s, team) {
   const P = s.players[team];
   const plays = [];
-  const plan = { workers: 0, units: 0, sites: [], expand: false, ore: 0 };
+  const plan = { workers: 0, units: 0, sites: [], expand: false, ore: 0, aether: 0, power: 0, scout: false, attack: false };
   for (let guard = 0; guard < 12; guard++) {
     let best = null;
     for (let i = 0; i < P.hand.length; i++) {
       if (plays.some((p) => p.hand === i)) continue;
       const card = CARDS[P.hand[i]];
       const v = value(s, team, card, plan);
-      if (!v || v.v <= 0) continue;
+      if (!v || v <= 0) continue;
       const play = { hand: i };
-      if (card.target !== 'none') { if (v.x == null) continue; play.x = v.x; play.y = v.y; }
       const chk = planCheck(s, team, [...plays, play]);
       if (!chk.results[chk.results.length - 1].ok) continue;
       // Spend actions on the best cards: free cards first among equals.
-      const score = v.v * 10 + (card.ap === 0 ? 5 : 0);
+      const score = v * 10 + (card.ap === 0 ? 5 : 0);
       if (!best || score > best.score) best = { score, play, card };
     }
-    if (!best) break;
-    // Hold a little back for a better card next round if this one is weak.
-    if (best.score < 150) break;
+    if (!best || best.score < 150) break;
     plays.push(best.play);
-    const f = best.card.fx[0];
-    if (f.op === 'workers') plan.workers += f.n;
-    if (f.op === 'train') for (const g of best.card.fx) if (g.op === 'train') plan.units += g.n;
-    if (f.op === 'build') plan.sites.push(f.bldg);
-    if (f.op === 'expand') plan.expand = true;
-    plan.ore += best.card.ore;
+    const c = best.card;
+    for (const g of c.fx) {
+      if (g.op === 'workers') plan.workers += g.n;
+      if (g.op === 'train') { plan.units += g.n; plan.power += unitValue(g.unit, g.n); }
+      if (g.op === 'build') plan.sites.push(g.bldg);
+      if (g.op === 'expand') plan.expand = true;
+      if (g.op === 'scout') plan.scout = true;
+      if (g.op === 'attack') plan.attack = true;
+    }
+    plan.ore += c.ore; plan.aether += c.aether;
   }
   return { plays, draft: draftPick(s, team) };
 }
@@ -182,12 +169,13 @@ function draftPick(s, team) {
   let best = NO_PICK, bv = -1;
   P.draft.forEach((ci, i) => {
     const c = CARDS[ci];
-    let v = 10;
+    let v;
     const haveReq = c.req.every((r) => !r.bldg || hasBuilding(s, team, r.bldg));
-    if (c.type === 'train') v = haveReq ? 60 + c.ore / 20 : 25;
+    if (c.type === 'train') v = haveReq ? 60 + div(c.ore, 20) : 25;
     else if (c.fx[0].op === 'expand') v = 30;
-    else if (c.type === 'build') v = owned(s, team, c.fx[0].bldg, []) ? 5 : haveReq ? 75 - BUILDINGS[c.fx[0].bldg].tier * 2 : 15;
+    else if (c.type === 'build') v = count(s, team, c.fx[0].bldg) ? 5 : haveReq ? 75 - BUILDINGS[c.fx[0].bldg].tier * 2 : 15;
     else if (c.type === 'research') v = haveReq ? 35 : 5;
+    else if (c.type === 'scout') v = 28;
     else if (c.type === 'meta') v = 30;
     else if (c.type === 'order') v = 20;
     else v = haveReq ? 30 : 8;
@@ -195,4 +183,3 @@ function draftPick(s, team) {
   });
   return best;
 }
-

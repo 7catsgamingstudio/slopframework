@@ -1,62 +1,62 @@
-// Muster deterministic simulation (lockstep). Integer math only: positions in
-// milli-tiles, Math.trunc for division, Math.sqrt only on integers (exact in
-// IEEE doubles), a seeded RNG in the state. Every client runs this on the same
-// command stream; the server never does. The CPU commander thinks inside the
-// sim (ai.js), so it decides the same on every client.
+// Muster logic layer (deterministic, lockstep). It plays the war at the
+// level of zones and squads; the display layer (display.js) turns that into
+// individual soldiers walking and fighting. Integer math only, a seeded RNG
+// in the state; every client runs this on the same command stream and the
+// server never does. The CPU commander thinks inside it (ai.js).
 //
 // The round: a planning phase (the field is frozen; each commander commits an
-// ordered list of card plays and a draft pick), then a 20 s battle in which
-// everything runs on its own: workers mine, buildings rise and train what was
-// queued, and armies fight by the rules below.
+// ordered list of card plays and a draft pick), then a BATTLE in which
+// everything runs on its own:
 //
-// Workers: an idle worker takes the mineral node (or, once its side has 8
-// workers, the aether geyser) with the fewest workers at a base that has a
-// finished town hall (ties: nearest, then lowest id); it walks there, mines,
-// carries the load to the nearest finished town hall, and repeats. A worker
-// sent to build walks to the site and raises the building, then goes back to
-// mining. Workers never fight.
+//  * Economy. Each zone with your finished town hall mines: workers on
+//    minerals (2 per node) and, once you have 8 workers, on the geyser (up to
+//    3, a third of the zone's workers). Workers beyond that walk to one of
+//    your town halls with room. Workers are counts per zone, not squads,
+//    except while they walk somewhere (to build, to scout, to move).
+//  * Production. Buildings train their queue one squad at a time; a finished
+//    squad walks to your rally zone (or joins the attack, if your army is
+//    attacking).
+//  * Movement. A squad is in exactly one zone. Marching along a road takes
+//    cost × BATTLE / move ticks and it arrives all at once. Squads follow
+//    their order (see ORDERS in defs.js); attacking squads stop to fight in
+//    any zone that holds something of the enemy's they can hit.
+//  * Combat, every COMBAT_EVERY ticks, in each zone that holds both sides, all
+//    at once (a Lanchester exchange):
+//      - every ranged unit fires (aimed fire: losses grow with the enemy's
+//        numbers — the square law);
+//      - melee units fight only up to the frontage, 1.5 × the enemy bodies
+//        they can reach (one-on-one fighting — the linear law);
+//      - a squad's hits are spread over the enemy squads it can hit in
+//        proportion to their sizes; with none, over workers; then buildings
+//        (siege engines go for buildings first, raiders for workers);
+//      - each hit does max(attack − armour, attack / 5) × bonuses; splash
+//        hits more units of a big squad; healers heal the wounded instead;
+//      - a squad is a pool of health: its size is health ÷ unit health,
+//        rounded up.
+//    Melee ground units cannot hit fliers. Stealthed and watching units can
+//    only be hit, or seen, where the enemy has a detector (a tower, a town
+//    hall or a caster).
+//  * Fog of war. You see a zone while you have anything in it (or a tower
+//    next to it). What you saw last stays in your intel with its time; cards
+//    that pick a target (Attack, raids) go by what you know.
 //
-// Army units (every tick, in id order):
-//  1. Stunned units do nothing.
-//  2. Healers with a wounded ally in range heal the most wounded (lowest %
-//     health, then lowest id) instead of anything else.
-//  3. Target: a unit keeps its target while it is alive, visible and within
-//     sight + 2 tiles. If the target is out of reach but another enemy is in
-//     reach, it switches to the nearest one in reach. With no target it picks
-//     the nearest visible enemy within sight — units before buildings, ties
-//     by id; defending units also answer enemies within 6 tiles of any of
-//     their buildings. Melee ground units cannot hit fliers; stealthed and
-//     veiled units cannot be targeted.
-//  4. In reach (centre distance ≤ range + target radius): attack when the
-//     cooldown allows. Otherwise walk towards the target.
-//  5. No target: follow the army order — Defend: stand at the defence point
-//     in front of your foremost town hall; Attack: march to the attack point,
-//     then on to the nearest enemy building; Hold: stay put.
-// Ground units walk straight when the line is clear, else follow a shortest-
-// path field around cliffs and water (forest halves their speed). Fliers fly
-// straight. Overlapping bodies push apart (equal halves, in id order);
-// buildings and minerals do not move.
+// Win by destroying every enemy building; after MAX_ROUNDS the side with
+// more value left wins.
 import {
-  T, S, W, H, BATTLE, PLAN, MAX_ROUNDS, ECON, UNITS, BUILDINGS, RES, ORDERS, FOREST, walkable, buildMap, canHitAir,
-  DIFFICULTY, TICKS_PER_TURN, TERRAIN, RACES,
+  BATTLE, PLAN, MAX_ROUNDS, COMBAT_EVERY, ECON, UNITS, BUILDINGS, ORDERS, DIFFICULTY, TICKS_PER_TURN, RACES, S,
+  ZONE_COUNT, ZDIST, ZNEXT, NEIGHBOURS, zoneSlots, buildMap, canHitAir, isRanged,
 } from './defs.js';
 import { CARDS, STARTERS, draftPool } from './cards.js';
 import { decodeCmd, NO_PICK } from './cmd.js';
 import { aiPlan } from './ai.js';
 
-export const K_UNIT = 0, K_BLDG = 1, K_RES = 2;
 export const P_PLAN = 0, P_BATTLE = 1, P_OVER = 2;
 const O = ORDERS;
-const W_IDLE = 0, W_GATHER = 1, W_BUILD = 2;
 
 const div = (a, b) => Math.trunc(a / b);
-const isqrt = (n) => Math.floor(Math.sqrt(n));
 const imin = (a, b) => (a < b ? a : b);
 const imax = (a, b) => (a > b ? a : b);
 const sec = (x) => Math.round(x * S);
-const tiles = (x) => Math.round(x * T);
-export const dist2 = (a, b) => { const dx = a.x - b.x, dy = a.y - b.y; return dx * dx + dy * dy; };
-const within = (a, b, r) => dist2(a, b) <= r * r;
 
 export function rand(s) {
   let t = (s.rng = (s.rng + 0x6d2b79f5) | 0);
@@ -66,6 +66,11 @@ export function rand(s) {
 }
 export const randInt = (s, n) => Math.floor(rand(s) * n);
 const ev = (s, o) => s.events.push(o);
+
+export const mainOf = (team) => (team === 0 ? 0 : ZONE_COUNT - 1);
+export const isWorkerType = (type) => UNITS[type].tags.includes('worker');
+/** Army squads: not workers, not scouts or watchers. */
+export const isArmySq = (q) => !isWorkerType(q.type) && q.order !== O.SCOUT && q.order !== O.WATCH;
 
 // --- setup ---------------------------------------------------------------------------------------------
 
@@ -81,12 +86,14 @@ export function init(params, slots) {
   const s = {
     tick: 0, bt: 0, rng: (p.seed >>> 0) || 1, round: 0, phase: P_PLAN, phaseEnd: 0, winner: -1, over: false,
     diff: Math.max(0, Math.min(2, p.difficulty ?? 1)), nextId: 1, planTicks: p.plan === 0 ? 0 : p.plan > 0 ? sec(p.plan) : PLAN,
-    ents: [], byId: new Map(), events: [], plays: [], players: [],
+    zones: [], bldgs: [], squads: [], players: [], vis: [[], []], intel: [[], []], fights: [], events: [], plays: [],
   };
-  // Minerals and geysers.
   for (const b of map.bases) {
-    for (const [x, y] of b.ore) addEnt(s, { kind: K_RES, team: -1, type: 'ore', x, y, r: RES.ore.r, hp: RES.ore.amount, maxHp: RES.ore.amount, base: b.idx });
-    for (const [x, y] of b.gas) addEnt(s, { kind: K_RES, team: -1, type: 'gas', x, y, r: RES.gas.r, hp: RES.gas.amount, maxHp: RES.gas.amount, base: b.idx });
+    s.zones.push({
+      id: b.idx, ore: b.ore.length * ECON.nodeOre, gas: b.gas.length * ECON.geyserAether, nodes: b.ore.length, geysers: b.gas.length,
+      workers: [0, 0], acc: [0, 0], gacc: [0, 0], wdmg: [0, 0],
+    });
+    s.fights.push(0);
   }
   for (let t = 0; t < 2; t++) {
     let race = p.races ? p.races[t] : -1;
@@ -95,18 +102,19 @@ export function init(params, slots) {
     shuffle(s, deck);
     s.players.push({
       team: t, race, ctrl: t < humans ? t : -1, left: false,
-      ore: ECON.startOre, aether: ECON.startAether, ap: 0, echo: false, draftMore: 0,
+      ore: ECON.startOre, aether: ECON.startAether, ap: 0, echo: false, draftMore: 0, reveal: false,
       hand: [], deck, discard: [], draft: [], commit: null, committed: false,
-      stance: { o: O.DEFEND, x: 0, y: 0 }, ups: [], kills: 0, lost: 0, played: 0, mined: 0,
+      stance: { o: O.DEFEND, dest: mainOf(t) }, ups: [], kills: 0, lost: 0, played: 0, mined: 0,
     });
-    const main = map.bases[map.mains[t]];
-    const hall = addBuilding(s, t, RACES[race].hall, main.hall[0], main.hall[1], true);
-    hall.base = main.idx;
-    for (let i = 0; i < ECON.startWorkers; i++) {
-      const [x, y] = spotNear(s, hall.x + (t ? -1 : 1) * (hall.r + 500), hall.y + (t ? -1 : 1) * (i - 2) * 450, 0);
-      spawn(s, t, RACES[race].worker, x, y);
-    }
   }
+  for (let t = 0; t < 2; t++) {
+    addBuilding(s, t, RACES[s.players[t].race].hall, mainOf(t), true);
+    s.zones[mainOf(t)].workers[t] = ECON.startWorkers;
+    for (let z = 0; z < ZONE_COUNT; z++) { s.intel[t].push(null); s.vis[t].push(false); }
+    // Both sides know where the other starts.
+    s.intel[t][mainOf(1 - t)] = { at: 0, round: 0, squads: [], bldgs: [{ type: RACES[s.players[1 - t].race].hall, slot: -1, done: true, pct: 100 }], workers: 0 };
+  }
+  updateVision(s);
   beginPlan(s);
   return s;
 }
@@ -115,139 +123,164 @@ function shuffle(s, a) {
   for (let i = a.length - 1; i > 0; i--) { const j = randInt(s, i + 1); const t = a[i]; a[i] = a[j]; a[j] = t; }
 }
 
-function addEnt(s, o) {
-  const e = {
-    id: s.nextId++, kind: K_UNIT, team: 0, type: '', x: 0, y: 0, px: 0, py: 0, hp: 1, maxHp: 1, atk: 0, armor: 0, range: 0, cd: 20,
-    speed: 0, r: 300, sight: tiles(6), tags: [], flying: false, splash: 0, heal: 0, vs: {}, thorns: 0, air: false,
-    order: O.DEFEND, ox: 0, oy: 0, hx: 0, hy: 0, target: 0, cdLeft: 0, hidden: false, lastAtk: -9999, alive: true,
-    st: { haste: 0, rage: 0, shield: 0, stun: 0, burn: 0, slow: 0, veil: 0 }, shieldAmt: 0, atkAt: -99, hitAt: -99,
-    // workers
-    job: W_IDLE, node: 0, carry: 0, carryGas: false, leg: 0, mineLeft: 0, build: 0,
-    // buildings
-    done: true, prog: 0, queue: [], prodLeft: 0, base: -1,
-    ...o,
-  };
-  e.px = e.x; e.py = e.y;
-  s.ents.push(e);
-  s.byId.set(e.id, e);
-  return e;
-}
-
-/** A building of `type` for `team` at (x, y); `done` false for a construction site. */
-function addBuilding(s, team, type, x, y, done) {
+function addBuilding(s, team, type, zone, done) {
   const B = BUILDINGS[type];
-  const e = addEnt(s, {
-    kind: K_BLDG, team, type, x, y, r: B.r, maxHp: B.hp, hp: done ? B.hp : imax(1, div(B.hp, 10)), armor: B.armor,
-    atk: B.atk, range: B.range, cd: B.cd, sight: B.sightR, air: true, done, prog: done ? B.buildTicks : 0,
-  });
-  if (B.hall) {
-    const map = buildMap();
-    for (const b of map.bases) if (within(e, { x: b.hall[0], y: b.hall[1] }, 1500)) e.base = b.idx;
+  let slot = -1;
+  if (!B.hall) {
+    const used = new Set(s.bldgs.filter((b) => b.alive && b.zone === zone && b.slot >= 0).map((b) => b.slot));
+    for (slot = 0; used.has(slot); slot++);
   }
-  return e;
+  const b = {
+    id: s.nextId++, team, type, zone, slot, hp: done ? B.hp : imax(1, div(B.hp, 10)), maxHp: B.hp, done, started: done,
+    prog: done ? B.buildTicks : 0, queue: [], prodLeft: 0, alive: true, hitAt: -99,
+  };
+  s.bldgs.push(b);
+  return b;
 }
 
-export function spawn(s, team, type, x, y) {
-  const P = s.players[team];
-  const U = UNITS[type];
-  const e = addEnt(s, {
-    team, type, x, y, hp: U.hp, maxHp: U.hp, atk: U.atk, armor: U.armor, range: U.range, cd: U.cd, speed: U.speed, r: U.r,
-    sight: U.sightR, tags: U.tags, flying: U.tags.includes('flying'), splash: tiles(U.splash), heal: U.heal, vs: U.vs, thorns: U.thorns,
-    air: canHitAir(U), hidden: U.tags.includes('stealth'),
-  });
-  for (const up of P.ups) applyUpgrade(e, up);
-  if (!isWorker(e)) setOrder(s, e, P.stance.o, P.stance.x, P.stance.y);
-  ev(s, { k: 'spawn', id: e.id });
-  return e;
+/** A new squad; stats include the side's research. */
+export function newSquad(s, team, type, n, zone, order = O.DEFEND, dest = zone) {
+  const U = UNITS[type], P = s.players[team];
+  const q = {
+    id: s.nextId++, team, type, n, zone, order, dest, route: [], next: -1, prog: 0, leg: 0,
+    unitHp: U.hp, atk: U.atk, armor: U.armor, hp: 0, alive: true, job: 0,
+    st: { haste: 0, rage: 0, shield: 0, stun: 0, burn: 0, slow: 0, veil: 0 }, shieldAmt: 0, fought: -99, hitAt: -99,
+  };
+  for (const up of P.ups) applyUpgrade(q, up, false);
+  q.hp = q.unitHp * n;
+  s.squads.push(q);
+  return q;
 }
 
-export const isWorker = (e) => e.kind === K_UNIT && e.tags.includes('worker');
-const isArmy = (e) => e.kind === K_UNIT && !e.tags.includes('worker');
-
-function applyUpgrade(e, up) {
-  if (up.tag && !e.tags.includes(up.tag)) return;
-  if (isWorker(e) && !up.tag) return;
-  e.atk += up.atk || 0; e.armor += up.armor || 0;
-  if (up.hp) { e.maxHp += up.hp; e.hp += up.hp; }
-}
-
-function setOrder(s, e, o, x, y) {
-  e.order = o; e.ox = x; e.oy = y;
-  if (o === O.HOLD) { e.hx = e.x; e.hy = e.y; }
-  if (o === O.DEFEND) e.target = 0;
+function applyUpgrade(q, up, live) {
+  const tags = UNITS[q.type].tags;
+  if (up.tag ? !tags.includes(up.tag) : tags.includes('worker')) return;
+  q.atk += up.atk || 0; q.armor += up.armor || 0;
+  if (up.hp) { q.unitHp += up.hp; if (live) q.hp += up.hp * q.n; }
 }
 
 // --- queries ---------------------------------------------------------------------------------------------
 
-const live = (s, f) => s.ents.filter((e) => e.alive && f(e));
-export const buildingsOf = (s, team) => live(s, (e) => e.kind === K_BLDG && e.team === team);
-export const hallsOf = (s, team) => live(s, (e) => e.kind === K_BLDG && e.team === team && e.done && BUILDINGS[e.type].hall);
-export const hasBuilding = (s, team, type) => s.ents.some((e) => e.alive && e.kind === K_BLDG && e.team === team && e.type === type && e.done);
-export const tagCount = (s, team, tag) => s.ents.reduce((n, e) => n + (e.alive && e.kind === K_UNIT && e.team === team && e.tags.includes(tag) ? 1 : 0), 0);
-export const armyCount = (s, team) => s.ents.reduce((n, e) => n + (e.alive && isArmy(e) && e.team === team ? 1 : 0), 0);
-const freeWorkers = (s, team) => s.ents.reduce((n, e) => n + (e.alive && isWorker(e) && e.team === team && e.job !== W_BUILD ? 1 : 0), 0);
-export const workerCount = (s, team) => s.ents.reduce((n, e) => n + (e.alive && isWorker(e) && e.team === team ? 1 : 0), 0);
-/** Units on the field plus units queued in buildings. */
-export function supplyOf(s, team) {
-  let n = 0;
-  for (const e of s.ents) if (e.alive && e.team === team) n += e.kind === K_UNIT ? 1 : e.kind === K_BLDG ? e.queue.length : 0;
+export const buildingsOf = (s, team) => s.bldgs.filter((b) => b.alive && b.team === team && b.started);
+export const hallsOf = (s, team) => s.bldgs.filter((b) => b.alive && b.team === team && b.done && BUILDINGS[b.type].hall);
+export const hasBuilding = (s, team, type) => s.bldgs.some((b) => b.alive && b.team === team && b.type === type && b.done);
+export const squadsOf = (s, team) => s.squads.filter((q) => q.alive && q.team === team);
+export const tagCount = (s, team, tag) => s.squads.reduce((n, q) => n + (q.alive && q.team === team && isArmySq(q) && UNITS[q.type].tags.includes(tag) ? q.n : 0), 0);
+export const armyCount = (s, team) => s.squads.reduce((n, q) => n + (q.alive && q.team === team && isArmySq(q) ? q.n : 0), 0);
+/** Workers: mining in zones plus walking. */
+export const workerCount = (s, team) => s.zones.reduce((n, z) => n + z.workers[team], 0)
+  + s.squads.reduce((n, q) => n + (q.alive && q.team === team && isWorkerType(q.type) ? q.n : 0), 0);
+/** Units on the field, workers included. */
+export function fieldedOf(s, team) {
+  let n = s.zones.reduce((a, z) => a + z.workers[team], 0);
+  for (const q of s.squads) if (q.alive && q.team === team) n += q.n;
   return n;
 }
-
-/** Where a defending army gathers: 3 tiles from your town hall nearest the map centre, towards it. */
-export function defensePoint(s, team) {
-  const c = { x: W * T / 2, y: H * T / 2 };
-  let best = null, bd = Infinity;
-  for (const e of s.ents) if (e.alive && e.kind === K_BLDG && e.team === team && BUILDINGS[e.type].hall) { const d = dist2(e, c); if (d < bd) { bd = d; best = e; } }
-  if (!best) for (const e of s.ents) if (e.alive && e.kind === K_BLDG && e.team === team) { best = e; break; }
-  if (!best) return c;
-  const dx = c.x - best.x, dy = c.y - best.y, d = isqrt(dx * dx + dy * dy) || 1, k = best.r + tiles(2.5);
-  return { x: best.x + div(dx * k, d), y: best.y + div(dy * k, d) };
+/** Units on the field plus units queued. */
+export function supplyOf(s, team) {
+  let n = fieldedOf(s, team);
+  for (const b of s.bldgs) if (b.alive && b.team === team) for (const it of b.queue) n += it.n;
+  return n;
 }
-
-/** Why a building of `type` cannot go at (x, y) for `team` ('' if it can). */
-export function siteError(s, team, type, x, y) {
-  const B = BUILDINGS[type], map = buildMap(), r = B.r;
-  if (x == null || x < r || y < r || x > W * T - r || y > H * T - r) return 'Off the map';
-  const k = div(r * 7, 10);
-  for (const [dx, dy] of [[0, 0], [k, k], [-k, k], [k, -k], [-k, -k]]) if (!groundOk(x + dx, y + dy)) return 'Not on open ground';
-  const p = { x, y };
-  for (const e of s.ents) if (e.alive && (e.kind === K_BLDG || e.kind === K_RES) && within(e, p, e.r + r + 250)) return 'Something is in the way';
-  if (!B.hall) for (const b of map.bases) if (within({ x: b.hall[0], y: b.hall[1] }, p, 1300 + r + 500)) return 'Keep base sites free for town halls';
-  if (!s.ents.some((e) => e.alive && e.kind === K_BLDG && e.team === team && within(e, p, ECON.buildRange))) return 'Too far from your buildings';
-  return '';
+/** The side whose town hall stands (or rises) in a zone, else -1. */
+export function zoneOwner(s, z) {
+  for (const b of s.bldgs) if (b.alive && b.zone === z && b.started && BUILDINGS[b.type].hall) return b.team;
+  return -1;
 }
-
-/** The free base nearest (x, y), within 5 tiles; -1 if none. */
-export function baseAt(s, x, y) {
-  const map = buildMap();
-  let best = -1, bd = Infinity;
-  for (const b of map.bases) {
-    const h = { x: b.hall[0], y: b.hall[1] }, d = dist2(h, { x, y });
-    if (d > tiles(5) * tiles(5) || d >= bd) continue;
-    if (s.ents.some((e) => e.alive && e.kind === K_BLDG && within(e, h, e.r + 1300 + 200))) continue;
-    best = b.idx; bd = d;
+export const hallZones = (s, team) => hallsOf(s, team).map((b) => b.zone);
+/** Where your army gathers to defend: your town-hall zone nearest the enemy main (else any zone you hold). */
+export function rallyZone(s, team) {
+  const foe = mainOf(1 - team);
+  let best = -1, bd = 1e9;
+  const cands = hallZones(s, team);
+  if (!cands.length) for (const b of buildingsOf(s, team)) cands.push(b.zone);
+  for (const z of cands) if (ZDIST[z][foe] < bd || (ZDIST[z][foe] === bd && z < best)) { bd = ZDIST[z][foe]; best = z; }
+  return best >= 0 ? best : mainOf(team);
+}
+/** Building slots left in a zone. */
+export const freeSlots = (s, z) => zoneSlots(z) - s.bldgs.filter((b) => b.alive && b.zone === z && b.slot >= 0).length;
+/** Where a new building of yours goes: your main if it has room and is yours, then your other town-hall zones nearest it. */
+export function buildZone(s, team, taken = []) {
+  const main = mainOf(team);
+  const zs = hallZones(s, team);
+  if (!zs.includes(main) && buildingsOf(s, team).some((b) => b.zone === main)) zs.push(main);
+  zs.sort((a, b) => ZDIST[main][a] - ZDIST[main][b] || a - b);
+  for (const z of zs) if (freeSlots(s, z) - taken.filter((t) => t === z).length > 0) return z;
+  return -1;
+}
+/** The free base nearest your main (no town hall of anyone, standing or on its way), or -1. */
+export function expandZone(s, team, taken = []) {
+  const main = mainOf(team);
+  let best = -1, bd = 1e9;
+  for (let z = 0; z < ZONE_COUNT; z++) {
+    if (taken.includes(z)) continue;
+    if (s.bldgs.some((b) => b.alive && b.zone === z && BUILDINGS[b.type].hall)) continue;
+    if (ZDIST[main][z] < bd) { bd = ZDIST[main][z]; best = z; }
   }
   return best;
 }
-export const freeBases = (s) => buildMap().bases.filter((b) => baseAt(s, b.hall[0], b.hall[1]) === b.idx).map((b) => b.idx);
-
-/** A place for a new building near `near` (default: your main hall): the free spot nearest the map centre in the closest ring that has one; null if none. */
-export function findSite(s, team, type, near) {
-  const h = near || hallsOf(s, team)[0] || buildingsOf(s, team)[0];
-  if (!h) return null;
-  const c = { x: W * T / 2, y: H * T / 2 };
-  for (let ring = 3; ring <= 9; ring++) {
-    let best = null, bd = Infinity;
-    for (let i = -ring; i <= ring; i++) {
-      for (const [dx, dy] of [[ring, i], [i, ring], [-ring, i], [i, -ring]]) {
-        const p = { x: h.x + dx * 1000, y: h.y + dy * 1000 }, d = dist2(p, c);
-        if (d < bd && !siteError(s, team, type, p.x, p.y)) { bd = d; best = p; }
-      }
-    }
-    if (best) return best;
+/** The zone with the most of your workers (to take a builder or a scout from), or -1. */
+function workerZone(s, team, used = {}) {
+  let best = -1, bn = 0;
+  for (const z of s.zones) { const n = z.workers[team] - (used[z.id] || 0); if (n > bn) { bn = n; best = z.id; } }
+  return best;
+}
+/** What a side knows of a zone: the true state where it sees, else its last intel (or null). */
+export function knownZone(s, team, z) { return s.vis[team][z] ? snapshot(s, team, z) : s.intel[team][z]; }
+/** Zones you know (by intel) to hold enemy buildings, nearest your rally zone first. */
+export function knownEnemyZones(s, team) {
+  const from = rallyZone(s, team), out = [];
+  for (let z = 0; z < ZONE_COUNT; z++) { const k = knownZone(s, team, z); if (k && k.bldgs.length) out.push(z); }
+  return out.sort((a, b) => ZDIST[from][a] - ZDIST[from][b] || a - b);
+}
+/** The enemy zone you know has workers, the fewest known defenders first (then nearest); -1 if none. */
+export function raidTarget(s, team) {
+  const from = rallyZone(s, team);
+  let best = -1, bk = 1e9;
+  for (let z = 0; z < ZONE_COUNT; z++) {
+    const k = knownZone(s, team, z);
+    if (!k || !k.workers) continue;
+    const key = k.squads.reduce((a, q) => a + q.n, 0) * 100 + ZDIST[from][z];
+    if (key < bk) { bk = key; best = z; }
   }
-  return null;
+  return best;
+}
+/** The zone where your squads with `tag` face the most enemy units you can hit (-1 if none). */
+export function fightZone(s, team, tag) {
+  let best = -1, bn = 0;
+  for (let z = 0; z < ZONE_COUNT; z++) {
+    if (!s.squads.some((q) => q.alive && q.team === team && q.zone === z && isArmySq(q) && (!tag || UNITS[q.type].tags.includes(tag)))) continue;
+    let n = 0;
+    for (const q of s.squads) if (q.alive && q.team !== team && q.zone === z && hittable(s, team, q)) n += q.n;
+    if (n > bn) { bn = n; best = z; }
+  }
+  return best;
+}
+/** Zones for watchers: not yours, not known to hold enemy buildings, not watched yet; nearest the enemy main first. */
+export function watchZones(s, team, n) {
+  const foe = mainOf(1 - team), own = mainOf(team), out = [];
+  for (let z = 0; z < ZONE_COUNT; z++) {
+    if (z === foe || buildingsOf(s, team).some((b) => b.zone === z)) continue;
+    const k = knownZone(s, team, z);
+    if (k && k.bldgs.length) continue;
+    if (s.squads.some((q) => q.alive && q.team === team && q.order === O.WATCH && q.dest === z)) continue;
+    out.push(z);
+  }
+  out.sort((a, b) => ZDIST[foe][a] - ZDIST[foe][b] || ZDIST[own][a] - ZDIST[own][b] || a - b);
+  return out.slice(0, n);
+}
+
+/** Does `team` have a detector in zone z? */
+export function detects(s, team, z) {
+  for (const b of s.bldgs) if (b.alive && b.team === team && b.zone === z && b.done && BUILDINGS[b.type].atk) return true;
+  for (const q of s.squads) if (q.alive && q.team === team && q.zone === z && UNITS[q.type].tags.includes('caster') && isArmySq(q)) return true;
+  return false;
+}
+export const stealthy = (q) => UNITS[q.type].tags.includes('stealth') || q.order === O.WATCH;
+/** Can `team` hit (and see) squad q? */
+export function hittable(s, team, q) {
+  if (!q.alive || q.team === team || q.st.veil) return false;
+  return !stealthy(q) || detects(s, team, q.zone);
 }
 
 // --- the round -------------------------------------------------------------------------------------------
@@ -259,8 +292,7 @@ function draw(s, P, n) {
       P.deck = P.discard; P.discard = [];
       shuffle(s, P.deck);
     }
-    const c = P.deck.pop();
-    if (P.hand.length >= ECON.maxHand) P.discard.push(c); else P.hand.push(c);
+    P.hand.push(P.deck.pop());
   }
 }
 
@@ -269,7 +301,7 @@ function beginPlan(s) {
   s.phase = P_PLAN;
   s.phaseEnd = s.planTicks ? s.tick + s.planTicks : 0x7fffffff;
   for (const P of s.players) {
-    P.ap = ECON.actions; P.echo = false; P.commit = null; P.committed = false;
+    P.ap = ECON.actions; P.echo = false; P.commit = null; P.committed = false; P.reveal = false;
     draw(s, P, ECON.hand);
     const pool = draftPool(P.race), n = ECON.draftChoices + P.draftMore;
     P.draftMore = 0;
@@ -279,6 +311,7 @@ function beginPlan(s) {
       if (!P.draft.includes(c)) P.draft.push(c);
     }
   }
+  updateVision(s);
   for (const P of s.players) if (P.ctrl < 0) cpuCommit(s, P);
   ev(s, { k: 'plan', round: s.round });
 }
@@ -303,7 +336,7 @@ function beginBattle(s) {
   }
   for (let k = 0; k < 2; k++) {
     const P = order[k];
-    // Played cards and the rest of the hand all go to the discard pile: a fresh hand each round.
+    // The whole hand goes to the discard pile: a fresh hand each round.
     P.discard.push(...P.hand);
     P.hand = [];
     const pick = P.commit ? P.commit.draft : NO_PICK;
@@ -313,13 +346,14 @@ function beginBattle(s) {
   }
   s.phase = P_BATTLE;
   s.phaseEnd = s.tick + BATTLE;
+  updateVision(s);
   ev(s, { k: 'battle', round: s.round });
 }
 
 /** The planning budget for a side, for cardError and planCheck. */
 export function planCtx(s, team) {
   const P = s.players[team];
-  return { team, ore: P.ore, aether: P.aether, ap: P.ap, echo: P.echo, add: {}, army: 0, builders: 0, sites: [] };
+  return { team, ore: P.ore, aether: P.aether, ap: P.ap, echo: P.echo, workers: {}, slots: [], bases: [], gone: {}, units: 0 };
 }
 
 /** Ore and aether a card costs now (Echo doubles the next card). */
@@ -329,56 +363,67 @@ export function cardCost(card, ctx) {
 }
 
 const NAME_OF = (b) => BUILDINGS[b].name;
+const unitsOf = (card) => card.fx.reduce((a, f) => a + (f.op === 'train' || f.op === 'workers' ? f.n : 0), 0);
 /**
  * Why a card cannot be played now ('' if it can). ctx is the planning budget
  * (planCtx): ore, aether, actions, Echo, and what plays earlier in the same
- * plan add (units on the way count for tactics' tags only once trained, so
- * not here; builders already sent; sites already taken).
+ * plan use up (workers sent, building slots, bases, units detached, supply).
  */
-export function cardError(s, team, card, play, ctx) {
+export function cardError(s, team, card, ctx) {
   if (ctx.ap < card.ap) return 'No actions left';
   for (const r of card.req) {
     if (r.bldg) { if (!hasBuilding(s, team, r.bldg)) return `Needs a finished ${NAME_OF(r.bldg)}`; }
-    else if (r.tag) { if (tagCount(s, team, r.tag) + (ctx.add[r.tag] || 0) < r.n) return r.n > 1 ? `Needs ${r.n} ${r.tag} units` : `Needs a ${r.tag} unit`; }
-    else if (r.units) { if (armyCount(s, team) + ctx.army < r.units) return 'Needs an army'; }
+    else if (r.tag) { if (tagCount(s, team, r.tag) - (ctx.gone[r.tag] || 0) < r.n) return r.n > 1 ? `Needs ${r.n} ${r.tag} units` : `Needs a ${r.tag} unit`; }
+    else if (r.units) { if (armyCount(s, team) < r.units) return 'Needs an army'; }
   }
   const cost = cardCost(card, ctx);
   if (ctx.ore < cost.ore) return `Needs ${cost.ore} ore`;
   if (ctx.aether < cost.aether) return `Needs ${cost.aether} aether`;
-  const f = card.fx[0];
-  if (f.op === 'workers' && !hallsOf(s, team).length) return 'Needs a town hall';
-  if (f.op === 'build' || f.op === 'expand') {
-    if (freeWorkers(s, team) - ctx.builders <= 0) return 'No worker to send';
-    if (f.op === 'build') {
-      const why = siteError(s, team, f.bldg, play.x, play.y);
-      if (why) return why;
-      if (ctx.sites.some((p) => within(p, play, p.r + BUILDINGS[f.bldg].r + 250))) return 'Something is in the way';
-    } else {
-      const b = play.x == null ? -1 : baseAt(s, play.x, play.y);
-      if (b < 0) return 'Pick a free base';
-      if (ctx.sites.some((p) => p.base === b)) return 'Pick a free base';
+  const mul = ctx.echo && card.fx[0].op !== 'echo' ? 2 : 1;
+  if (unitsOf(card) && supplyOf(s, team) + ctx.units + unitsOf(card) * mul > ECON.supply) return `Supply full (${ECON.supply})`;
+  for (const f of card.fx) {
+    switch (f.op) {
+      case 'build':
+        if (workerZone(s, team, ctx.workers) < 0) return 'No worker to send';
+        if (buildZone(s, team, ctx.slots) < 0) return 'No room to build';
+        break;
+      case 'expand':
+        if (workerZone(s, team, ctx.workers) < 0) return 'No worker to send';
+        if (expandZone(s, team, ctx.bases) < 0) return 'No free base';
+        break;
+      case 'workers': if (!hallsOf(s, team).length) return 'Needs a town hall'; break;
+      case 'raid': if (raidTarget(s, team) < 0) return 'No known enemy workers: scout first'; break;
+      case 'scout':
+        if (f.from === 'worker' ? workerZone(s, team, ctx.workers) < 0 : tagCount(s, team, f.from) - (ctx.gone[f.from] || 0) < 1) return 'No unit to send';
+        break;
+      case 'watch':
+        if (!watchZones(s, team, 1).length) return 'Nowhere left to watch';
+        if (f.from === 'worker' ? workerZone(s, team, ctx.workers) < 0 : tagCount(s, team, f.from) - (ctx.gone[f.from] || 0) < 1) return 'No unit to send';
+        break;
+      case 'strike': case 'hex': if (fightZone(s, team, f.tag) < 0) return 'No fight to join'; break;
     }
-  } else if (card.target === 'point') {
-    if (play.x == null || play.x < 0 || play.y < 0 || play.x >= W * T || play.y >= H * T) return 'Needs a target';
   }
   return '';
 }
 
 /** Spend a play's budget in ctx (after cardError said yes). */
-function spend(s, card, play, ctx) {
+function spend(s, card, ctx) {
   const cost = cardCost(card, ctx);
   ctx.ore -= cost.ore; ctx.aether -= cost.aether; ctx.ap -= card.ap;
-  const times = ctx.echo && card.fx[0].op !== 'echo' ? 2 : 1;
-  if (card.fx[0].op !== 'echo') ctx.echo = false;
+  const isEcho = card.fx[0].op === 'echo';
+  const times = ctx.echo && !isEcho ? 2 : 1;
+  if (!isEcho) ctx.echo = false;
+  const useWorker = () => { const z = workerZone(s, ctx.team, ctx.workers); if (z >= 0) ctx.workers[z] = (ctx.workers[z] || 0) + 1; };
   for (let k = 0; k < times; k++) {
+    ctx.units += unitsOf(card);
     for (const f of card.fx) {
       if (f.op === 'actions') ctx.ap += f.n;
       else if (f.op === 'echo') ctx.echo = true;
-      else if (f.op === 'build') { ctx.builders++; ctx.sites.push({ x: play.x, y: play.y, r: BUILDINGS[f.bldg].r, base: -1 }); }
-      else if (f.op === 'expand') { ctx.builders++; ctx.sites.push({ x: play.x, y: play.y, r: 1300, base: baseAt(s, play.x, play.y) }); }
-      else if (f.op === 'sacrifice') {
-        const n = imin(f.n, tagCount(s, ctx.team, f.tag) + (ctx.add[f.tag] || 0));
-        ctx.add[f.tag] = (ctx.add[f.tag] || 0) - n; ctx.army -= n; ctx.ore += n * f.ore;
+      else if (f.op === 'build') { useWorker(); const z = buildZone(s, ctx.team, ctx.slots); if (z >= 0) ctx.slots.push(z); }
+      else if (f.op === 'expand') { useWorker(); const z = expandZone(s, ctx.team, ctx.bases); if (z >= 0) ctx.bases.push(z); }
+      else if (f.op === 'scout' || f.op === 'watch') {
+        const n = f.op === 'watch' ? f.n : 1;
+        for (let i = 0; i < n; i++) { if (f.from === 'worker') useWorker(); else ctx.gone[f.from] = (ctx.gone[f.from] || 0) + 1; }
       }
     }
   }
@@ -387,8 +432,8 @@ function spend(s, card, play, ctx) {
 /**
  * Preview a list of plays against the current state: per play {ok, reason,
  * cost}, and the ore, aether and actions left. The sim resolves the same way,
- * except that the other side's plays (interleaved) may change the field
- * first, so a card can still fizzle.
+ * except that the other side's plays (interleaved) may change things first,
+ * so a card can still fizzle.
  */
 export function planCheck(s, team, plays) {
   const P = s.players[team], ctx = planCtx(s, team), used = new Set(), out = [];
@@ -396,11 +441,11 @@ export function planCheck(s, team, plays) {
     const ci = P.hand[pl.hand];
     if (ci == null || used.has(pl.hand)) { out.push({ ok: false, reason: 'Not in hand', cost: null }); continue; }
     const card = CARDS[ci];
-    const why = cardError(s, team, card, pl, ctx);
+    const why = cardError(s, team, card, ctx);
     if (why) { out.push({ ok: false, reason: why, cost: null }); continue; }
     used.add(pl.hand);
     const cost = cardCost(card, ctx);
-    spend(s, card, pl, ctx);
+    spend(s, card, ctx);
     out.push({ ok: true, reason: '', cost });
   }
   return { results: out, ore: ctx.ore, aether: ctx.aether, ap: ctx.ap };
@@ -411,9 +456,9 @@ function resolvePlay(s, P, play, used) {
   if (ci == null || used.has(play.hand)) return;
   const card = CARDS[ci];
   const ctx = planCtx(s, P.team);
-  const why = cardError(s, P.team, card, play, ctx);
-  s.plays.push({ team: P.team, card: ci, ok: !why, reason: why, x: play.x, y: play.y });
-  ev(s, { k: 'play', team: P.team, card: ci, ok: !why, reason: why, x: play.x, y: play.y });
+  const why = cardError(s, P.team, card, ctx);
+  s.plays.push({ team: P.team, card: ci, ok: !why, reason: why });
+  ev(s, { k: 'play', team: P.team, card: ci, ok: !why, reason: why });
   if (why) return; // fizzles: nothing spent
   used.add(play.hand);
   const cost = cardCost(card, ctx);
@@ -422,124 +467,163 @@ function resolvePlay(s, P, play, used) {
   const isEcho = card.fx[0].op === 'echo';
   const times = P.echo && !isEcho ? 2 : 1;
   if (!isEcho) P.echo = false;
-  for (let k = 0; k < times; k++) for (const f of card.fx) applyEffect(s, P, f, play, k);
+  for (let k = 0; k < times; k++) for (const f of card.fx) applyEffect(s, P, f);
 }
 
-/** Units of a side matching an optional tag (living army units, or workers when tag is 'worker'). */
-const own = (s, team, tag) => s.ents.filter((e) => e.alive && e.kind === K_UNIT && e.team === team && (tag ? e.tags.includes(tag) : !isWorker(e)));
-
-function nearestWorker(s, team, p) {
-  let best = null, bd = Infinity;
-  for (const e of s.ents) {
-    if (!e.alive || !isWorker(e) || e.team !== team || e.job === W_BUILD) continue;
-    const d = dist2(e, p);
-    if (d < bd) { bd = d; best = e; }
+/** A walking worker squad, taken from the zone with the most workers. */
+function sendWorker(s, team, order, dest) {
+  const z = workerZone(s, team);
+  if (z < 0) return null;
+  s.zones[z].workers[team]--;
+  const q = newSquad(s, team, RACES[s.players[team].race].worker, 1, z, order, dest);
+  ev(s, { k: 'spawn', id: q.id });
+  return q;
+}
+/** One unit with `tag` detached from your army (idle squads first, then the biggest, then lowest id). */
+function detach(s, team, tag, order, dest) {
+  let best = null;
+  for (const q of s.squads) {
+    if (!q.alive || q.team !== team || !isArmySq(q) || !UNITS[q.type].tags.includes(tag)) continue;
+    const key = (q.next < 0 ? 1000 : 0) + q.n;
+    if (!best || key > best.key) best = { q, key };
   }
-  return best;
+  if (!best) return null;
+  const src = best.q;
+  if (src.n === 1) { src.order = order; src.dest = dest; src.route = []; return src; }
+  const per = div(src.hp, src.n);
+  src.n--; src.hp -= per;
+  const q = newSquad(s, team, src.type, 1, src.zone, order, dest);
+  q.hp = per;
+  return q;
+}
+/** A tour of every zone from `from`: nearest unvisited next (ties lowest id). */
+function sweepRoute(from) {
+  const left = new Set([...Array(ZONE_COUNT).keys()].filter((z) => z !== from)), route = [];
+  let at = from;
+  while (left.size) {
+    let best = -1;
+    for (const z of left) if (best < 0 || ZDIST[at][z] < ZDIST[at][best]) best = z;
+    route.push(best); left.delete(best); at = best;
+  }
+  return route;
 }
 
-function startBuilding(s, P, type, x, y) {
-  const w = nearestWorker(s, P.team, { x, y });
-  if (!w) return;
-  const b = addBuilding(s, P.team, type, x, y, false);
-  w.job = W_BUILD; w.build = b.id; w.carry = 0;
-  ev(s, { k: 'site', id: b.id });
-}
-
-function applyEffect(s, P, f, play, rep) {
-  const team = P.team, map = buildMap();
+function applyEffect(s, P, f) {
+  const team = P.team;
   switch (f.op) {
-    case 'build': {
-      // Echo builds a second one nearby.
-      let x = play.x, y = play.y;
-      if (rep > 0) { const p = findSite(s, team, f.bldg, { x, y, r: 0 }); if (!p) break; x = p.x; y = p.y; }
-      startBuilding(s, P, f.bldg, x, y);
-      break;
-    }
-    case 'expand': {
-      const bi = rep > 0 ? freeBases(s).sort((a, b) => dist2(baseXY(a), play) - dist2(baseXY(b), play))[0] : baseAt(s, play.x, play.y);
-      if (bi == null || bi < 0) break;
-      const h = map.bases[bi].hall;
-      startBuilding(s, P, RACES[P.race].hall, h[0], h[1]);
+    case 'build': case 'expand': {
+      const z = f.op === 'build' ? buildZone(s, team) : expandZone(s, team);
+      if (z < 0) break;
+      const b = addBuilding(s, team, f.op === 'build' ? f.bldg : RACES[P.race].hall, z, false);
+      const w = sendWorker(s, team, O.RETREAT, z);
+      if (!w) { b.alive = false; break; }
+      w.job = b.id;
+      ev(s, { k: 'site', id: b.id, team });
       break;
     }
     case 'train': {
-      const B = UNITS[f.unit].at;
-      const list = live(s, (e) => e.kind === K_BLDG && e.team === team && e.type === B && e.done);
-      for (let i = 0; i < f.n; i++) {
-        let best = list[0];
-        for (const b of list) if (b.queue.length < best.queue.length) best = b;
-        if (best) best.queue.push(f.unit);
-      }
+      let best = null;
+      for (const b of s.bldgs) if (b.alive && b.team === team && b.type === UNITS[f.unit].at && b.done && (!best || queueTicks(b) < queueTicks(best))) best = b;
+      if (best) best.queue.push({ unit: f.unit, n: f.n });
       break;
     }
     case 'workers': {
       const list = hallsOf(s, team);
       for (let i = 0; i < f.n && list.length; i++) {
         let best = list[0];
-        for (const b of list) if (b.queue.length < best.queue.length) best = b;
-        best.queue.push(RACES[P.race].worker);
+        for (const b of list) if (queueTicks(b) < queueTicks(best)) best = b;
+        best.queue.push({ unit: RACES[P.race].worker, n: 1 });
       }
       break;
     }
-    case 'order': {
-      const pt = play.x != null ? [play.x, play.y] : [0, 0];
-      for (const e of own(s, team)) setOrder(s, e, f.order, pt[0], pt[1]);
-      P.stance = { o: f.order === O.HOLD ? O.DEFEND : f.order, x: pt[0], y: pt[1] };
+    case 'attack': {
+      const known = knownEnemyZones(s, team);
+      const dest = known.length ? known[0] : mainOf(1 - team);
+      for (const q of s.squads) if (q.alive && q.team === team && isArmySq(q)) { q.order = O.ATTACK; q.dest = dest; }
+      P.stance = { o: O.ATTACK, dest };
+      ev(s, { k: 'order', team, o: O.ATTACK, dest });
       break;
     }
+    case 'fallback': {
+      const dest = rallyZone(s, team);
+      for (const q of s.squads) {
+        if (!q.alive || q.team !== team || !isArmySq(q)) continue;
+        q.order = O.RETREAT; q.dest = dest;
+        q.hp = imin(q.unitHp * q.n, q.hp + div(q.unitHp * q.n * f.pct, 100));
+      }
+      P.stance = { o: O.DEFEND, dest };
+      ev(s, { k: 'order', team, o: O.RETREAT, dest });
+      break;
+    }
+    case 'raid': {
+      const dest = raidTarget(s, team);
+      if (dest < 0) break;
+      for (const q of s.squads) if (q.alive && q.team === team && isArmySq(q) && UNITS[q.type].tags.includes(f.tag)) { q.order = O.RAID; q.dest = dest; }
+      break;
+    }
+    case 'scout': {
+      const start = f.from === 'worker' ? workerZone(s, team) : -1;
+      const q = f.from === 'worker' ? sendWorker(s, team, O.SCOUT, mainOf(1 - team)) : detach(s, team, f.from, O.SCOUT, mainOf(1 - team));
+      if (!q) break;
+      const home = start >= 0 ? start : rallyZone(s, team);
+      q.route = f.route === 'sweep' ? [...sweepRoute(q.zone), home] : [mainOf(1 - team), home];
+      q.dest = q.route[0];
+      ev(s, { k: 'scout', id: q.id, team });
+      break;
+    }
+    case 'watch': {
+      for (const z of watchZones(s, team, f.n)) {
+        const q = f.from === 'worker' ? sendWorker(s, team, O.WATCH, z) : detach(s, team, f.from, O.WATCH, z);
+        if (!q) break;
+        ev(s, { k: 'scout', id: q.id, team });
+      }
+      break;
+    }
+    case 'reveal': P.reveal = true; break;
     case 'status':
-      for (const e of own(s, team, f.tag)) {
-        e.st[f.s] = imax(e.st[f.s], sec(f.dur));
-        if (f.s === 'shield') e.shieldAmt = imax(e.shieldAmt, f.amt);
+      for (const q of s.squads) {
+        if (!q.alive || q.team !== team || (f.tag !== 'worker' && !isArmySq(q)) || (f.tag && !UNITS[q.type].tags.includes(f.tag))) continue;
+        q.st[f.s] = imax(q.st[f.s], sec(f.dur));
+        if (f.s === 'shield') q.shieldAmt = imax(q.shieldAmt, f.amt * q.n);
       }
+      ev(s, { k: 'fx', fx: f.s, team, zone: -1 });
       break;
-    case 'hex': {
-      const R = tiles(f.radius);
-      for (const e of s.ents) if (e.alive && e.kind === K_UNIT && e.team !== team && within(e, play, R + e.r)) e.st[f.s] = imax(e.st[f.s], sec(f.dur));
-      ev(s, { k: 'fx', fx: f.s, x: play.x, y: play.y, r: R });
-      break;
-    }
-    case 'strike': {
-      const R = tiles(f.radius);
-      for (const e of s.ents) if (e.alive && e.kind === K_UNIT && e.team !== team && within(e, play, R + e.r)) damage(s, e, f.dmg, null, true);
-      ev(s, { k: 'fx', fx: 'strike', x: play.x, y: play.y, r: R });
+    case 'strike': case 'hex': {
+      const z = fightZone(s, team, f.tag);
+      if (z < 0) break;
+      for (const q of s.squads) {
+        if (q.zone !== z || !hittable(s, team, q)) continue;
+        if (f.op === 'strike') hurt(s, q, f.dmg * 1000 * q.n, team);
+        else q.st[f.s] = imax(q.st[f.s], sec(f.dur));
+      }
+      if (f.bldg) for (const b of s.bldgs) if (b.alive && b.started && b.team !== team && b.zone === z) hurtBuilding(s, b, f.bldg * 1000, team);
+      ev(s, { k: 'fx', fx: f.op === 'strike' ? 'strike' : f.s, team, zone: z });
       break;
     }
     case 'heal':
-      for (const e of own(s, team, f.tag)) e.hp = imin(e.maxHp, e.hp + div(e.maxHp * f.pct, 100));
-      ev(s, { k: 'fx', fx: 'heal', team });
+      for (const q of s.squads) {
+        if (!q.alive || q.team !== team || !isArmySq(q) || (f.tag && !UNITS[q.type].tags.includes(f.tag))) continue;
+        q.hp = imin(q.unitHp * q.n, q.hp + div(q.unitHp * q.n * f.pct, 100));
+      }
+      ev(s, { k: 'fx', fx: 'heal', team, zone: -1 });
       break;
     case 'draw': draw(s, P, f.n); break;
     case 'actions': P.ap += f.n; break;
     case 'research': {
       const up = { tag: f.tag || '', atk: f.atk || 0, armor: f.armor || 0, hp: f.hp || 0 };
       P.ups.push(up);
-      for (const e of s.ents) if (e.alive && e.kind === K_UNIT && e.team === team) applyUpgrade(e, up);
+      for (const q of s.squads) if (q.alive && q.team === team) applyUpgrade(q, up, true);
       break;
     }
     case 'echo': P.echo = true; break;
     case 'draftMore': P.draftMore += f.n; break;
-    case 'sacrifice': {
-      const list = own(s, team, f.tag).sort((a, b) => a.hp - b.hp || a.id - b.id).slice(0, f.n);
-      for (const e of list) { kill(s, e, null); P.ore += f.ore; }
-      break;
-    }
   }
+  s.squads = s.squads.filter((q) => q.alive);
+  s.bldgs = s.bldgs.filter((b) => b.alive);
 }
-const baseXY = (i) => { const h = buildMap().bases[i].hall; return { x: h[0], y: h[1] }; };
+export const queueTicks = (b) => b.queue.reduce((a, it) => a + UNITS[it.unit].trainTicks * it.n, 0) - (b.prodLeft && b.queue.length ? UNITS[b.queue[0].unit].trainTicks * b.queue[0].n - b.prodLeft : 0);
 
-/** The nearest open ground to (x, y), trying a fixed ring of offsets (k staggers several units). */
-function spotNear(s, x, y, k) {
-  const ring = [[0, 0], [500, 0], [0, 500], [-500, 0], [0, -500], [500, 500], [-500, 500], [500, -500], [-500, -500], [1000, 0], [0, 1000], [-1000, 0], [0, -1000]];
-  for (let i = 0; i < ring.length; i++) {
-    const [dx, dy] = ring[(i + k) % ring.length];
-    if (groundOk(x + dx, y + dy)) return [x + dx, y + dy];
-  }
-  return [x, y];
-}
-
-// --- commands ----------------------------------------------------------------------------------------------
+// --- commands ----------------------------------------------------------------------------------------
 
 function applyCommand(s, slot, data) {
   const P = s.players.find((p) => p.ctrl === slot);
@@ -557,401 +641,402 @@ function applyCommand(s, slot, data) {
   ev(s, { k: 'ready', team: P.team });
 }
 
-// --- battle --------------------------------------------------------------------------------------------------
+// --- battle: economy and production ---------------------------------------------------------------------
 
-const visibleTo = (e) => !e.hidden && !e.st.veil;
-function canTarget(a, e) {
-  if (!e.alive || e.kind === K_RES || e.team === a.team) return false;
-  if (e.flying && !a.air) return false;
-  return visibleTo(e);
+/** How a zone's workers of `team` split: {ore, gas, idle}. */
+export function workerSplit(s, team, zone) {
+  const z = s.zones[zone], W = z.workers[team];
+  if (!s.bldgs.some((b) => b.alive && b.team === team && b.zone === zone && b.done && BUILDINGS[b.type].hall)) return { ore: 0, gas: 0, idle: W };
+  const total = workerCount(s, team);
+  const gas = total >= ECON.geyserAfter && z.gas > 0 ? imin(ECON.perGeyser * z.geysers, div(W, 3)) : 0;
+  const nodes = imin(z.nodes, Math.ceil(z.ore / ECON.nodeOre));
+  const ore = imin(W - gas, ECON.perNode * nodes);
+  return { ore, gas, idle: W - gas - ore };
 }
-const inRange = (a, e) => within(a, e, a.range + e.r);
-const BLDG_PENALTY = 1e12;
 
-function pickTarget(s, a) {
-  let best = null, bd = Infinity;
-  const guard = a.order === O.DEFEND;
-  for (const e of s.ents) {
-    if (!canTarget(a, e)) continue;
-    const seen = within(a, e, a.sight + e.r) || (guard && e.kind === K_UNIT && nearOwnBuilding(s, a.team, e));
-    if (!seen) continue;
-    const d = dist2(a, e) + (e.kind === K_BLDG ? BLDG_PENALTY : 0);
-    if (d < bd) { bd = d; best = e; }
-  }
-  return best;
-}
-// Enemy units within 6 tiles of a side's buildings, worked out once per tick (transient, not part of the state).
-let THREAT = [new Set(), new Set()], THREAT_TICK = -1, THREAT_STATE = null;
-function nearOwnBuilding(s, team, e) {
-  if (THREAT_TICK !== s.tick || THREAT_STATE !== s) {
-    THREAT = [new Set(), new Set()]; THREAT_TICK = s.tick; THREAT_STATE = s;
-    const R = tiles(6);
-    for (const b of s.ents) {
-      if (!b.alive || b.kind !== K_BLDG) continue;
-      for (const u of s.ents) if (u.alive && u.kind === K_UNIT && u.team !== b.team && within(b, u, b.r + R)) THREAT[b.team].add(u.id);
+function stepEconomy(s) {
+  if (s.bt % S === 0) for (const b of s.bldgs) if (b.alive && b.done && BUILDINGS[b.type].hall) { s.players[b.team].ore += ECON.hallIncome; s.players[b.team].mined += ECON.hallIncome; }
+  for (const z of s.zones) {
+    for (let t = 0; t < 2; t++) {
+      if (!z.workers[t]) continue;
+      const sp = workerSplit(s, t, z.id), P = s.players[t];
+      const k = P.ctrl < 0 ? DIFFICULTY[s.diff].mine : 100;
+      z.acc[t] += div(sp.ore * ECON.oreRate * k, 100);
+      z.gacc[t] += div(sp.gas * ECON.aetherRate * k, 100);
+      const ore = imin(div(z.acc[t], 1000), z.ore), gas = imin(div(z.gacc[t], 1000), z.gas);
+      z.acc[t] -= ore * 1000; z.gacc[t] -= gas * 1000;
+      z.ore -= ore; z.gas -= gas;
+      P.ore += ore; P.aether += gas; P.mined += ore + gas;
     }
   }
-  return THREAT[team].has(e.id);
-}
-function nearestInRange(s, a) {
-  let best = null, bd = Infinity;
-  for (const e of s.ents) {
-    if (!canTarget(a, e) || !inRange(a, e)) continue;
-    const d = dist2(a, e) + (e.kind === K_BLDG ? BLDG_PENALTY : 0);
-    if (d < bd) { bd = d; best = e; }
-  }
-  return best;
 }
 
-function damage(s, e, amount, from, direct) {
-  if (!e.alive) return;
-  let d = amount;
-  if (!direct) d = imax(1, d - e.armor);
-  if (e.st.shield && e.shieldAmt > 0) {
-    const a = imin(e.shieldAmt, d);
-    e.shieldAmt -= a; d -= a;
-    if (e.shieldAmt <= 0) e.st.shield = 0;
-  }
-  e.hp -= d;
-  e.hitAt = s.tick;
-  if (e.hp <= 0) kill(s, e, from);
-}
-
-function kill(s, e, from) {
-  if (!e.alive) return;
-  e.alive = false; e.hp = 0;
-  if (e.kind === K_UNIT) {
-    s.players[e.team].lost++;
-    if (from && from.team >= 0) s.players[from.team].kills++;
-  }
-  ev(s, { k: 'die', id: e.id, x: e.x, y: e.y, team: e.team, type: e.type, kind: e.kind });
-}
-
-function hitFor(a, e) {
-  let d = a.atk;
-  if (a.st.rage) d = div(d * 150, 100);
-  for (const t in a.vs) if (t === 'structure' ? e.kind === K_BLDG : e.tags.includes(t)) d = div(d * a.vs[t], 100);
-  return d;
-}
-
-function attack(s, a, e) {
-  a.cdLeft = a.st.haste ? div(a.cd * 3, 4) : a.cd;
-  a.atkAt = s.tick;
-  a.target = e.id;
-  if (a.hidden) a.hidden = false;
-  a.lastAtk = s.bt;
-  const ranged = a.range > tiles(1.5);
-  ev(s, { k: 'atk', a: a.id, t: e.id, ranged, x: e.x, y: e.y });
-  damage(s, e, hitFor(a, e), a, false);
-  if (a.splash) {
-    for (const o of s.ents) {
-      if (o === e || !o.alive || o.team === a.team || o.kind !== K_UNIT || o.flying !== e.flying) continue;
-      if (within(o, e, a.splash + o.r)) damage(s, o, hitFor(a, o), a, false);
+/** Idle workers walk to your town hall with the most room (every combat step). */
+function balanceWorkers(s) {
+  for (let t = 0; t < 2; t++) {
+    const halls = hallZones(s, t);
+    if (!halls.length) continue;
+    for (const z of s.zones) {
+      const idle = workerSplit(s, t, z.id).idle;
+      if (idle <= 0) continue;
+      let best = -1, room = 0;
+      for (const h of halls) {
+        if (h === z.id) continue;
+        const zz = s.zones[h];
+        const cap = ECON.perNode * imin(zz.nodes, Math.ceil(zz.ore / ECON.nodeOre)) + (zz.gas > 0 ? ECON.perGeyser * zz.geysers : 0);
+        const want = cap - zz.workers[t] - incoming(s, t, h);
+        if (want > room) { room = want; best = h; }
+      }
+      if (best < 0) continue;
+      const n = imin(idle, room);
+      z.workers[t] -= n;
+      const q = newSquad(s, t, RACES[s.players[t].race].worker, n, z.id, O.RETREAT, best);
+      ev(s, { k: 'spawn', id: q.id });
     }
   }
-  if (e.thorns && !ranged && a.alive) damage(s, a, e.thorns, e, true);
 }
+const incoming = (s, t, z) => s.squads.reduce((a, q) => a + (q.alive && q.team === t && isWorkerType(q.type) && q.order === O.RETREAT && q.dest === z && !q.job ? q.n : 0), 0);
 
-function heal(s, a) {
-  let best = null, bp = 101;
-  for (const e of s.ents) {
-    if (!e.alive || e.team !== a.team || e.kind !== K_UNIT || e.hp >= e.maxHp) continue;
-    if (!within(a, e, a.range + e.r)) continue;
-    const pct = div(e.hp * 100, e.maxHp);
-    if (pct < bp) { bp = pct; best = e; }
+function stepBuildings(s) {
+  for (const b of s.bldgs) {
+    if (!b.alive || !b.done || !b.queue.length) continue;
+    const it = b.queue[0], U = UNITS[it.unit];
+    if (b.prodLeft === 0) b.prodLeft = U.trainTicks * it.n;
+    if (b.prodLeft > 1) { b.prodLeft--; continue; }
+    if (fieldedOf(s, b.team) + it.n > ECON.supply) continue; // waits for room
+    b.queue.shift();
+    b.prodLeft = 0;
+    if (isWorkerType(it.unit)) { s.zones[b.zone].workers[b.team] += it.n; ev(s, { k: 'worker', team: b.team, zone: b.zone, bldg: b.id }); continue; }
+    const st = s.players[b.team].stance;
+    const q = st.o === O.ATTACK ? newSquad(s, b.team, it.unit, it.n, b.zone, O.ATTACK, st.dest) : newSquad(s, b.team, it.unit, it.n, b.zone, O.RETREAT, rallyZone(s, b.team));
+    ev(s, { k: 'spawn', id: q.id, bldg: b.id });
   }
-  if (!best) return false;
-  best.hp = imin(best.maxHp, best.hp + a.heal);
-  a.cdLeft = a.cd;
-  a.atkAt = s.tick;
-  ev(s, { k: 'heal', a: a.id, t: best.id });
-  return true;
 }
 
-// Pathing: a shortest-path field per goal tile (8-neighbour Dijkstra, forest costs double).
-const FIELDS = new Map();
-const NB = [[1, 0, 10], [-1, 0, 10], [0, 1, 10], [0, -1, 10], [1, 1, 14], [-1, 1, 14], [1, -1, 14], [-1, -1, 14]];
-function field(goal) {
-  let f = FIELDS.get(goal);
-  if (f) return f;
-  const map = buildMap();
-  f = new Int32Array(W * H).fill(1 << 30);
-  f[goal] = 0;
-  const done = new Uint8Array(W * H);
-  for (;;) {
-    let u = -1, best = 1 << 30;
-    for (let i = 0; i < W * H; i++) if (!done[i] && f[i] < best) { best = f[i]; u = i; }
-    if (u < 0) break;
-    done[u] = 1;
-    const ux = u % W, uy = div(u, W);
-    for (const [dx, dy, c] of NB) {
-      const x = ux + dx, y = uy + dy;
-      if (x < 0 || y < 0 || x >= W || y >= H) continue;
-      const v = y * W + x, t = map.t[v];
-      if (!walkable(t)) continue;
-      if (dx && dy && (!walkable(map.t[uy * W + x]) || !walkable(map.t[y * W + ux]))) continue;
-      const nd = best + c * (TERRAIN[t].cost / 10);
-      if (nd < f[v]) f[v] = nd;
-    }
-  }
-  FIELDS.set(goal, f);
-  return f;
-}
-const tileAt = (x, y) => {
-  const tx = imax(0, imin(W - 1, div(x, T))), ty = imax(0, imin(H - 1, div(y, T)));
-  return ty * W + tx;
-};
-export const groundOk = (x, y) => x >= 0 && y >= 0 && x < W * T && y < H * T && walkable(buildMap().t[tileAt(x, y)]);
+// --- battle: orders and movement --------------------------------------------------------------------------
 
-function lineClear(ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay, d = isqrt(dx * dx + dy * dy), n = div(d, 400) + 1;
-  for (let i = 1; i <= n; i++) if (!groundOk(ax + div(dx * i, n), ay + div(dy * i, n))) return false;
-  return true;
-}
-
-/** Step towards (x, y); returns true when within `stop`. */
-function moveTo(s, e, x, y, stop) {
-  const dx0 = x - e.x, dy0 = y - e.y, d0 = isqrt(dx0 * dx0 + dy0 * dy0);
-  if (d0 <= stop + 8) return true;
-  let spd = e.speed;
-  if (e.st.haste) spd = div(spd * 3, 2);
-  if (e.st.slow) spd = div(spd * 3, 5);
-  const map = buildMap();
-  if (!e.flying && map.t[tileAt(e.x, e.y)] === FOREST) spd = div(spd, 2);
-  spd = imax(1, imin(spd, d0 - stop));
-  let tx = x, ty = y;
-  if (!e.flying && !lineClear(e.x, e.y, x, y)) {
-    const goal = groundOk(x, y) ? tileAt(x, y) : nearestWalkable(x, y);
-    const f = field(goal), here = tileAt(e.x, e.y), hx = here % W, hy = div(here, W);
-    let bestV = f[here], bx = -1, by = -1;
-    for (const [ddx, ddy] of NB) {
-      const nx = hx + ddx, ny = hy + ddy;
-      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
-      const v = ny * W + nx;
-      if (f[v] < bestV) { bestV = f[v]; bx = nx; by = ny; }
-    }
-    if (bx >= 0) { tx = bx * T + 500; ty = by * T + 500; }
-  }
-  const dx = tx - e.x, dy = ty - e.y, d = isqrt(dx * dx + dy * dy);
-  if (d === 0) return false;
-  const nx = e.x + div(dx * spd, d), ny = e.y + div(dy * spd, d);
-  if (e.flying || groundOk(nx, ny)) { e.x = nx; e.y = ny; }
-  else if (groundOk(nx, e.y)) e.x = nx;
-  else if (groundOk(e.x, ny)) e.y = ny;
+/** Is there anything of the enemy's in squad q's zone that it could fight? */
+function enemyHere(s, q) {
+  const z = q.zone;
+  for (const o of s.squads) if (o.alive && o.zone === z && hittable(s, q.team, o) && canHit(q.type, o)) return true;
+  if (s.zones[z].workers[1 - q.team] > 0) return true;
+  for (const b of s.bldgs) if (b.alive && b.started && b.team !== q.team && b.zone === z) return true;
   return false;
 }
-function nearestWalkable(x, y) {
-  const map = buildMap(), t0 = tileAt(x, y), cx = t0 % W, cy = div(t0, W);
-  for (let r = 1; r < 6; r++) {
-    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-      const nx = cx + dx, ny = cy + dy;
-      if (nx >= 0 && ny >= 0 && nx < W && ny < H && walkable(map.t[ny * W + nx])) return ny * W + nx;
-    }
-  }
-  return t0;
-}
+const canHit = (type, target) => !UNITS[target.type].tags.includes('flying') || canHitAir(UNITS[type]);
 
-// --- workers ---------------------------------------------------------------------------------------------------
-
-function assignWorker(s, w) {
-  const halls = hallsOf(s, w.team);
-  if (!halls.length) { w.job = W_IDLE; return; }
-  const bases = new Set(halls.map((h) => h.base));
-  const count = new Map();
-  for (const e of s.ents) if (e.alive && isWorker(e) && e.job === W_GATHER && e !== w) count.set(e.node, (count.get(e.node) || 0) + 1);
-  const gas = workerCount(s, w.team) >= ECON.geyserAfter;
-  let best = null, bn = Infinity, bd = Infinity;
-  for (const r of s.ents) {
-    if (!r.alive || r.kind !== K_RES || !bases.has(r.base)) continue;
-    const n = count.get(r.id) || 0;
-    let key;
-    if (r.type === 'gas') { if (!gas || n >= ECON.perGeyser) continue; key = -1; } // fill geysers first once allowed
-    else key = n >= ECON.perNode ? n + 10 : n;
-    const d = dist2(r, w);
-    if (key < bn || (key === bn && d < bd)) { bn = key; bd = d; best = r; }
-  }
-  if (!best) { w.job = W_IDLE; return; }
-  w.job = W_GATHER; w.node = best.id; w.leg = w.carry ? 2 : 0;
-}
-
-function nearestHall(s, w) {
-  let best = null, bd = Infinity;
-  for (const e of s.ents) if (e.alive && e.kind === K_BLDG && e.team === w.team && e.done && BUILDINGS[e.type].hall) { const d = dist2(e, w); if (d < bd) { bd = d; best = e; } }
-  return best;
-}
-
-function stepWorker(s, w) {
-  const P = s.players[w.team];
-  if (w.job === W_BUILD) {
-    const b = s.byId.get(w.build);
-    if (!b || !b.alive || b.done) { w.job = W_IDLE; return; }
-    if (moveTo(s, w, b.x, b.y, b.r + w.r + 150)) {
-      const B = BUILDINGS[b.type];
-      // Health rises with progress, from a tenth to full (damage taken meanwhile stays).
-      b.prog++;
-      b.hp = imin(b.maxHp, b.hp + div(b.maxHp * 9 * b.prog, 10 * B.buildTicks) - div(b.maxHp * 9 * (b.prog - 1), 10 * B.buildTicks));
-      if (b.prog >= B.buildTicks) { b.done = true; w.job = W_IDLE; ev(s, { k: 'built', id: b.id, team: b.team }); }
-    }
-    return;
-  }
-  if (w.job !== W_GATHER) { assignWorker(s, w); if (w.job !== W_GATHER) { const h = nearestHall(s, w); if (h) moveTo(s, w, h.x, h.y, h.r + tiles(1.5)); return; } }
-  const node = s.byId.get(w.node);
-  if (w.leg === 2 || (w.carry && w.leg !== 1)) {
-    const h = nearestHall(s, w);
-    if (!h) { w.job = W_IDLE; return; }
-    if (moveTo(s, w, h.x, h.y, h.r + w.r + 150)) {
-      if (w.carryGas) P.aether += w.carry; else P.ore += w.carry;
-      P.mined += w.carry;
-      w.carry = 0; w.leg = 0;
-      if (!node || !node.alive) w.job = W_IDLE;
-    }
-    return;
-  }
-  if (!node || !node.alive) { w.job = W_IDLE; return; }
-  if (w.leg === 0) {
-    if (moveTo(s, w, node.x, node.y, node.r + w.r + 150)) { w.leg = 1; w.mineLeft = w.st.haste ? div(ECON.mineTime * 2, 3) : ECON.mineTime; }
-    return;
-  }
-  // Mining.
-  if (--w.mineLeft > 0) return;
-  const gasNode = node.type === 'gas';
-  let amt = gasNode ? ECON.carryAether : ECON.carryOre;
-  if (P.ctrl < 0) amt = div(amt * DIFFICULTY[s.diff].mine + 50, 100);
-  amt = imin(amt, node.hp);
-  node.hp -= amt;
-  w.carry = amt; w.carryGas = gasNode; w.leg = 2;
-  if (node.hp <= 0) { node.alive = false; ev(s, { k: 'depleted', id: node.id }); }
-}
-
-// --- buildings ---------------------------------------------------------------------------------------------------
-
-function stepBuilding(s, b) {
-  if (!b.done) return;
-  if (b.atk && b.cdLeft > 0) b.cdLeft--;
-  if (b.atk && b.cdLeft === 0) {
-    const e = nearestInRange(s, b);
-    if (e && e.kind === K_UNIT) attack(s, b, e);
-  }
-  if (!b.queue.length) return;
-  const U = UNITS[b.queue[0]];
-  if (b.prodLeft === 0) b.prodLeft = U.trainTicks;
-  if (b.prodLeft > 1) { b.prodLeft--; return; }
-  if (s.ents.reduce((n, e) => n + (e.alive && e.kind === K_UNIT && e.team === b.team ? 1 : 0), 0) >= ECON.supply) return; // waits for room
-  const type = b.queue.shift();
-  b.prodLeft = 0;
-  const c = { x: W * T / 2, y: H * T / 2 }, dx = c.x - b.x, dy = c.y - b.y, d = isqrt(dx * dx + dy * dy) || 1, k = b.r + 500;
-  const [x, y] = spotNear(s, b.x + div(dx * k, d), b.y + div(dy * k, d), b.id);
-  spawn(s, b.team, type, x, y);
-}
-
-// --- army ----------------------------------------------------------------------------------------------------
-
-function stepUnit(s, a) {
-  if (a.cdLeft > 0) a.cdLeft--;
-  if (a.st.stun) return;
-  if (isWorker(a)) { stepWorker(s, a); return; }
-  if (a.heal && a.cdLeft === 0 && heal(s, a)) return;
-  let t = a.target ? s.byId.get(a.target) : null;
-  if (t && (!canTarget(a, t) || !(within(a, t, a.sight + tiles(2) + t.r) || (a.order === O.DEFEND && t.kind === K_UNIT && nearOwnBuilding(s, a.team, t))))) t = null;
-  if (t && a.order === O.HOLD && !within({ x: a.hx, y: a.hy }, t, a.sight + t.r)) t = null;
-  if (t && !inRange(a, t)) { const n = nearestInRange(s, a); if (n) t = n; }
-  if (!t) t = pickTarget(s, a);
-  if (t && a.order === O.HOLD && !within({ x: a.hx, y: a.hy }, t, a.sight + t.r)) t = null;
-  a.target = t ? t.id : 0;
-  if (t) {
-    if (inRange(a, t)) { if (a.cdLeft === 0) attack(s, a, t); }
-    else moveTo(s, a, t.x, t.y, a.range + t.r - 50);
-    return;
-  }
-  switch (a.order) {
-    case O.DEFEND: { const p = defensePoint(s, a.team); moveTo(s, a, p.x, p.y, tiles(1.5)); break; }
-    case O.HOLD: moveTo(s, a, a.hx, a.hy, 200); break;
+/** Choose what a squad that is not marching does next. */
+function think(s, q) {
+  if (q.st.stun) return;
+  const go = (dest) => { if (dest !== q.zone) startLeg(s, q, ZNEXT[q.zone][dest]); };
+  switch (q.order) {
+    case O.DEFEND: return;
+    case O.RETREAT:
+      if (q.zone !== q.dest) return go(q.dest);
+      return arrive(s, q);
+    case O.WATCH:
+      if (q.zone !== q.dest) go(q.dest);
+      return;
+    case O.SCOUT:
+      while (q.route.length && q.route[0] === q.zone) q.route.shift();
+      if (!q.route.length) { q.order = O.RETREAT; q.dest = q.zone; return arrive(s, q); }
+      q.dest = q.route[0];
+      return go(q.route[0]);
+    case O.RAID:
+      if (s.zones[q.zone].workers[1 - q.team] > 0) return;
+      if (q.zone !== q.dest) return go(q.dest);
+      q.order = O.RETREAT; q.dest = rallyZone(s, q.team);
+      return;
     case O.ATTACK: {
-      if (a.ox || a.oy) {
-        if (moveTo(s, a, a.ox, a.oy, tiles(1.5))) { a.ox = 0; a.oy = 0; }
-        break;
+      if (enemyHere(s, q)) return;
+      if (q.zone !== q.dest) return go(q.dest);
+      // Target clear: on to the next zone known to hold enemy buildings.
+      const next = knownEnemyZones(s, q.team).filter((z) => z !== q.zone);
+      if (next.length) { q.dest = next[0]; if (s.players[q.team].stance.o === O.ATTACK) s.players[q.team].stance.dest = next[0]; go(q.dest); }
+      return;
+    }
+  }
+}
+
+/** A squad at the end of its walk: builders build, workers join the mining, the rest defend. */
+function arrive(s, q) {
+  if (isWorkerType(q.type) && q.order !== O.WATCH && q.order !== O.SCOUT) {
+    if (q.job) {
+      const b = s.bldgs.find((x) => x.id === q.job);
+      if (b && b.alive && !b.done) {
+        if (BUILDINGS[b.type].hall && zoneOwner(s, q.zone) >= 0 && zoneOwner(s, q.zone) !== q.team) { b.alive = false; q.job = 0; }
+        else { if (!b.started) { b.started = true; ev(s, { k: 'started', id: b.id, team: b.team }); } return; }
+      } else q.job = 0;
+    }
+    const halls = hallZones(s, q.team);
+    if (halls.includes(q.zone) || !halls.length) {
+      s.zones[q.zone].workers[q.team] += q.n;
+      q.alive = false; q.n = 0;
+      ev(s, { k: 'home', id: q.id, zone: q.zone, team: q.team });
+      return;
+    }
+    q.order = O.RETREAT; q.dest = rallyZone(s, q.team);
+    if (q.dest !== q.zone) startLeg(s, q, ZNEXT[q.zone][q.dest]);
+    return;
+  }
+  q.order = O.DEFEND; q.dest = q.zone;
+}
+
+function stepConstruction(s) {
+  for (const q of s.squads) {
+    if (!q.alive || !q.job || q.next >= 0 || q.zone !== q.dest) continue;
+    const b = s.bldgs.find((x) => x.id === q.job);
+    if (!b || !b.alive || !b.started) continue;
+    const B = BUILDINGS[b.type];
+    b.prog++;
+    b.hp = imin(b.maxHp, b.hp + div(b.maxHp * 9 * b.prog, 10 * B.buildTicks) - div(b.maxHp * 9 * (b.prog - 1), 10 * B.buildTicks));
+    if (b.prog >= B.buildTicks) {
+      b.done = true; q.job = 0;
+      ev(s, { k: 'built', id: b.id, team: b.team });
+      arrive(s, q);
+    }
+  }
+}
+
+/** Ticks a squad of `type` takes from zone a to its neighbour b. */
+export function legTicks(type, a, b) {
+  const c = NEIGHBOURS[a].find((x) => x[0] === b)[1];
+  return div(c * BATTLE, UNITS[type].move);
+}
+function startLeg(s, q, to) {
+  if (to < 0 || to === q.zone) return;
+  q.next = to; q.prog = 0; q.leg = legTicks(q.type, q.zone, to) * 100;
+  ev(s, { k: 'depart', id: q.id, from: q.zone, to });
+}
+function stepMarch(s) {
+  for (const q of s.squads) {
+    if (!q.alive || q.next < 0 || q.st.stun) continue;
+    q.prog += q.st.haste ? 150 : q.st.slow ? 60 : 100;
+    if (q.prog < q.leg) continue;
+    const from = q.zone;
+    q.zone = q.next; q.next = -1; q.prog = 0; q.leg = 0;
+    ev(s, { k: 'arrive', id: q.id, from, zone: q.zone });
+    seeZone(s, q.team, q.zone);
+  }
+}
+
+function mergeSquads(s) {
+  const L = s.squads;
+  for (let i = 0; i < L.length; i++) {
+    const a = L[i];
+    if (!a.alive || a.next >= 0 || !isArmySq(a) || a.order === O.RAID) continue;
+    for (let j = i + 1; j < L.length; j++) {
+      const b = L[j];
+      if (!b.alive || b.next >= 0 || b.team !== a.team || b.type !== a.type || b.zone !== a.zone || b.order !== a.order || b.dest !== a.dest || !isArmySq(b)) continue;
+      if (a.n + b.n > 20) continue;
+      a.n += b.n; a.hp += b.hp; a.shieldAmt += b.shieldAmt;
+      for (const k in a.st) a.st[k] = imax(a.st[k], b.st[k]);
+      b.alive = false; b.n = 0;
+      ev(s, { k: 'merge', id: b.id, into: a.id });
+    }
+  }
+}
+
+// --- battle: combat ---------------------------------------------------------------------------------------
+
+/** Damage (milli-hp) to a squad: shields first. */
+function hurt(s, q, dmgM, by) {
+  if (!q.alive || dmgM <= 0) return;
+  let d = div(dmgM, 1000);
+  if (q.st.shield && q.shieldAmt > 0) { const a = imin(q.shieldAmt, d); q.shieldAmt -= a; d -= a; }
+  if (d <= 0) return;
+  const before = q.n;
+  q.hp -= d;
+  q.hitAt = s.tick;
+  q.n = q.hp > 0 ? Math.ceil(q.hp / q.unitHp) : 0;
+  const lost = before - q.n;
+  if (lost > 0) {
+    s.players[q.team].lost += lost;
+    if (by >= 0) s.players[by].kills += lost;
+    ev(s, { k: 'loss', id: q.id, n: lost, zone: q.zone, team: q.team, type: q.type });
+  }
+  if (q.n <= 0) { q.alive = false; ev(s, { k: 'die', id: q.id, zone: q.zone, team: q.team, type: q.type }); }
+}
+function hurtBuilding(s, b, dmgM, by) {
+  if (!b.alive) return;
+  b.hp -= div(dmgM, 1000);
+  b.hitAt = s.tick;
+  if (b.hp <= 0) { b.alive = false; b.hp = 0; ev(s, { k: 'bdie', id: b.id, zone: b.zone, slot: b.slot, team: b.team, type: b.type, by }); }
+}
+function hurtWorkers(s, z, team, dmgM, by) {
+  const Z = s.zones[z];
+  Z.wdmg[team] += dmgM;
+  const per = ECON.workerHp * 1000, n = imin(Z.workers[team], div(Z.wdmg[team], per));
+  if (n > 0) {
+    Z.workers[team] -= n; Z.wdmg[team] -= n * per;
+    s.players[team].lost += n;
+    if (by >= 0) s.players[by].kills += n;
+    ev(s, { k: 'wloss', zone: z, team, n });
+  }
+  if (!Z.workers[team]) Z.wdmg[team] = 0;
+}
+
+/**
+ * One Lanchester exchange in every contested zone. All damage is worked out
+ * from the state before the exchange, then applied together.
+ */
+function combat(s) {
+  const dt = COMBAT_EVERY;
+  for (let z = 0; z < ZONE_COUNT; z++) s.fights[z] = 0;
+  const pending = new Map(), pendB = new Map(), pendW = [], from = new Map();
+  const add = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
+  for (let z = 0; z < ZONE_COUNT; z++) {
+    const here = s.squads.filter((q) => q.alive && q.zone === z);
+    const bl = s.bldgs.filter((b) => b.alive && b.started && b.zone === z);
+    const present = (t) => here.some((q) => q.team === t) || bl.some((b) => b.team === t) || s.zones[z].workers[t] > 0;
+    if (!present(0) || !present(1)) continue;
+    // Healers heal the most wounded first (they do not attack).
+    for (const h of here) {
+      const U = UNITS[h.type];
+      if (!U.heal || h.st.stun || !isArmySq(h)) continue;
+      let amt = div(h.n * U.heal * dt, U.cd);
+      const hurtList = here.filter((q) => q.team === h.team && isArmySq(q) && q.hp < q.unitHp * q.n)
+        .sort((a, b) => div(a.hp * 1000, a.unitHp * a.n) - div(b.hp * 1000, b.unitHp * b.n) || a.id - b.id);
+      for (const q of hurtList) {
+        if (amt <= 0) break;
+        const g = imin(q.unitHp * q.n - q.hp, amt);
+        q.hp += g; amt -= g;
+        ev(s, { k: 'heal', a: h.id, t: q.id, zone: z });
       }
-      let best = null, bd = Infinity;
-      for (const e of s.ents) if (e.alive && e.kind === K_BLDG && e.team !== a.team) { const d = dist2(a, e); if (d < bd) { bd = d; best = e; } }
-      if (best) moveTo(s, a, best.x, best.y, a.range + best.r - 50);
-      break;
     }
+    for (let t = 0; t < 2; t++) {
+      const foe = 1 - t;
+      const targets = here.filter((q) => q.team === foe && hittable(s, t, q));
+      const fb = bl.filter((b) => b.team === foe);
+      const fw = s.zones[z].workers[foe];
+      if (!targets.length && !fb.length && !fw) continue;
+      const atks = here.filter((q) => q.team === t && isArmySq(q) && !q.st.stun && !UNITS[q.type].heal && q.atk > 0 && q.next < 0);
+      const towers = bl.filter((b) => b.team === t && b.done && BUILDINGS[b.type].atk);
+      if (!atks.length && !towers.length) continue;
+      // Frontage for melee: 1.5 × the enemy bodies on the ground.
+      let bodies = fw + fb.length * 3;
+      for (const q of targets) if (!UNITS[q.type].tags.includes('flying')) bodies += q.n;
+      let melee = 0;
+      for (const q of atks) if (!isRanged(UNITS[q.type])) melee += q.n;
+      const front = imin(melee, div(bodies * 3 + 1, 2));
+      // n1000: units that fight × 1000. U: unit type (null for a building).
+      const fire = (src, n1000, U, atk, cd, raider, air, isSq) => {
+        const sq = targets.filter((q) => air || !UNITS[q.type].tags.includes('flying'));
+        let mode = sq.length ? 'sq' : fw ? 'w' : fb.length ? 'b' : '';
+        if (U && U.vs.structure && fb.length) mode = 'b';
+        if (raider && fw) mode = 'w';
+        if (!mode) return;
+        let a = atk;
+        if (isSq && src.st.rage) a = div(a * 3, 2);
+        if (isSq && src.st.haste) cd = div(cd * 3, 4);
+        s.fights[z] = 1;
+        if (isSq) src.fought = s.tick;
+        const ranged = U ? isRanged(U) : true;
+        if (mode === 'sq') {
+          let tot = 0;
+          for (const q of sq) tot += q.n;
+          for (const q of sq) {
+            let per = imax(a - q.armor, Math.ceil(a / 5));
+            if (U) for (const tag in U.vs) if (tag !== 'structure' && UNITS[q.type].tags.includes(tag)) per = div(per * U.vs[tag], 100);
+            let dm = div(n1000 * per * dt * q.n, cd * tot);
+            if (U && U.splash) dm = div(dm * (100 + div(Math.round(U.splash * 100) * imin(q.n - 1, 4), 8)), 100);
+            add(pending, q.id, dm);
+            if (!from.has(q.id)) from.set(q.id, t);
+            ev(s, { k: 'hit', a: src.id, t: q.id, zone: z, team: t, ranged });
+            const th = UNITS[q.type].thorns;
+            if (th && U && !ranged && isSq) add(pending, src.id, div(n1000 * th * dt * q.n, cd * tot));
+          }
+        } else if (mode === 'w') {
+          pendW.push([z, foe, div(n1000 * a * dt, cd), t]);
+          ev(s, { k: 'hit', a: src.id, t: -1, zone: z, team: t, ranged });
+        } else {
+          let per = imax(a - 1, Math.ceil(a / 5));
+          if (U && U.vs.structure) per = div(per * U.vs.structure, 100);
+          for (const b of fb) {
+            add(pendB, b.id, div(n1000 * per * dt, cd * fb.length));
+            ev(s, { k: 'hit', a: src.id, t: b.id, zone: z, team: t, ranged });
+          }
+        }
+      };
+      for (const q of atks) {
+        const U = UNITS[q.type];
+        const n1000 = isRanged(U) ? q.n * 1000 : melee ? div(q.n * 1000 * front, melee) : 0;
+        if (n1000 > 0) fire(q, n1000, U, q.atk, U.cd, q.order === O.RAID, canHitAir(U), true);
+      }
+      for (const b of towers) fire(b, 1000, null, BUILDINGS[b.type].atk, BUILDINGS[b.type].cd, false, true, false);
+    }
+  }
+  for (const q of s.squads) {
+    const d = pending.get(q.id);
+    if (d) hurt(s, q, d, from.has(q.id) ? from.get(q.id) : 1 - q.team);
+    // Burning: 6 damage per unit per second.
+    if (q.alive && q.st.burn) hurt(s, q, div(q.n * 6000 * dt, S), -1);
+  }
+  for (const b of s.bldgs) { const d = pendB.get(b.id); if (d) hurtBuilding(s, b, d, 1 - b.team); }
+  for (const [z, team, d, by] of pendW) hurtWorkers(s, z, team, d, by);
+  // Sites whose builder died before arriving are dropped.
+  for (const b of s.bldgs) if (b.alive && !b.started && !s.squads.some((q) => q.alive && q.job === b.id)) b.alive = false;
+}
+
+// --- vision -----------------------------------------------------------------------------------------------
+
+/** What `team` sees in zone z right now (its own things are not listed). */
+export function snapshot(s, team, z) {
+  const det = detects(s, team, z);
+  const squads = [];
+  for (const q of s.squads) if (q.alive && q.zone === z && q.team !== team && (!stealthy(q) || det)) squads.push({ type: q.type, n: q.n, order: q.order });
+  const bldgs = [];
+  for (const b of s.bldgs) if (b.alive && b.started && b.zone === z && b.team !== team) bldgs.push({ type: b.type, slot: b.slot, done: b.done, pct: div(b.hp * 100, b.maxHp) });
+  return { at: s.tick, round: s.round, squads, bldgs, workers: s.zones[z].workers[1 - team] };
+}
+function seeZone(s, team, z) {
+  s.vis[team][z] = true;
+  s.intel[team][z] = snapshot(s, team, z);
+}
+export function updateVision(s) {
+  for (let t = 0; t < 2; t++) {
+    const see = Array(ZONE_COUNT).fill(s.players[t].reveal);
+    for (const q of s.squads) if (q.alive && q.team === t) see[q.zone] = true;
+    for (const b of s.bldgs) {
+      if (!b.alive || b.team !== t || !b.started) continue;
+      see[b.zone] = true;
+      if (b.done && BUILDINGS[b.type].tier === 9) for (const [n] of NEIGHBOURS[b.zone]) see[n] = true;
+    }
+    for (const Z of s.zones) if (Z.workers[t]) see[Z.id] = true;
+    for (let z = 0; z < ZONE_COUNT; z++) { s.vis[t][z] = see[z]; if (see[z]) s.intel[t][z] = snapshot(s, t, z); }
   }
 }
 
-function separate(s) {
-  const K = s.ents;
-  for (let i = 0; i < K.length; i++) {
-    const a = K[i];
-    if (!a.alive) continue;
-    const am = a.kind === K_UNIT;
-    for (let j = i + 1; j < K.length; j++) {
-      const b = K[j];
-      if (!b.alive) continue;
-      const bm = b.kind === K_UNIT;
-      if (!am && !bm) continue;
-      if ((am && a.flying) || (bm && b.flying)) { if (!(am && bm && a.flying && b.flying)) continue; }
-      // Workers slip past each other (and past minerals, as they mine).
-      if (am && bm && isWorker(a) && isWorker(b)) continue;
-      if ((!am && a.kind === K_RES && isWorker(b)) || (!bm && b.kind === K_RES && isWorker(a))) continue;
-      const R = a.r + b.r, dx = b.x - a.x, dy = b.y - a.y;
-      if (dx >= R || dx <= -R || dy >= R || dy <= -R) continue;
-      const d2 = dx * dx + dy * dy;
-      if (d2 >= R * R) continue;
-      const d = isqrt(d2), over = R - d;
-      let ux, uy;
-      if (d === 0) { ux = (a.id & 1) ? 1000 : -1000; uy = (b.id & 1) ? 300 : -300; }
-      else { ux = div(dx * 1000, d); uy = div(dy * 1000, d); }
-      const wa = !am ? 0 : !bm ? 1000 : 400;
-      const wb = !bm ? 0 : !am ? 1000 : 400;
-      nudge(a, -div(ux * over * wa, 1000000), -div(uy * over * wa, 1000000));
-      nudge(b, div(ux * over * wb, 1000000), div(uy * over * wb, 1000000));
-    }
-  }
-}
-function nudge(e, dx, dy) {
-  if (e.kind !== K_UNIT || (!dx && !dy)) return;
-  const nx = imax(0, imin(W * T - 1, e.x + dx)), ny = imax(0, imin(H * T - 1, e.y + dy));
-  if (e.flying || groundOk(nx, ny)) { e.x = nx; e.y = ny; }
-  else if (groundOk(nx, e.y)) e.x = nx;
-  else if (groundOk(e.x, ny)) e.y = ny;
-}
-
-function stepStatus(s, e) {
-  const st = e.st;
-  for (const k in st) if (st[k] > 0) st[k]--;
-  if (!st.shield) e.shieldAmt = 0;
-  if (st.burn && st.burn % S === 0) damage(s, e, 6, null, true);
-  if (e.tags.includes('stealth') && !e.hidden && s.bt - e.lastAtk >= sec(4)) e.hidden = true;
-}
-
-/** The value left on the field (unit and building costs, buildings by health): decides a match that runs out of rounds. */
+/** The value left on the field (units, workers, buildings by health, half the bank): decides a match that runs out of rounds. */
 export function score(s, team) {
   let v = 0;
-  for (const e of s.ents) {
-    if (!e.alive || e.team !== team) continue;
-    if (e.kind === K_UNIT) v += UNITS[e.type].ore + UNITS[e.type].aether;
-    else if (e.kind === K_BLDG) v += div((BUILDINGS[e.type].ore + BUILDINGS[e.type].aether) * e.hp, e.maxHp);
-  }
+  for (const q of s.squads) if (q.alive && q.team === team) v += (UNITS[q.type].ore + UNITS[q.type].aether) * q.n;
+  for (const z of s.zones) v += z.workers[team] * 50;
+  for (const b of s.bldgs) if (b.alive && b.team === team && b.started) v += div((BUILDINGS[b.type].ore + BUILDINGS[b.type].aether) * b.hp, b.maxHp);
   return v + div(s.players[team].ore + s.players[team].aether, 2);
 }
 
 function stepBattle(s) {
   s.bt++;
-  const K = s.ents;
-  for (const e of K) if (e.alive && e.kind === K_UNIT) stepStatus(s, e);
-  for (let i = 0; i < K.length; i++) {
-    const e = K[i];
-    if (!e.alive) continue;
-    if (e.kind === K_UNIT) stepUnit(s, e);
-    else if (e.kind === K_BLDG) stepBuilding(s, e);
+  for (const q of s.squads) {
+    if (!q.alive) continue;
+    for (const k in q.st) if (q.st[k] > 0) q.st[k]--;
+    if (!q.st.shield) q.shieldAmt = 0;
   }
-  separate(s);
-  const alive = [0, 1].map((t) => s.ents.some((e) => e.alive && e.kind === K_BLDG && e.team === t));
-  if (!alive[0] || !alive[1]) return end(s, alive[0] ? 0 : alive[1] ? 1 : -1, 'razed');
-  if (s.tick % 20 === 0) {
-    s.ents = K.filter((e) => e.alive);
-    for (const e of K) if (!e.alive) s.byId.delete(e.id);
+  stepEconomy(s);
+  stepBuildings(s);
+  for (const q of s.squads) if (q.alive && q.next < 0) think(s, q);
+  stepMarch(s);
+  stepConstruction(s);
+  if (s.bt % COMBAT_EVERY === 0) {
+    combat(s);
+    mergeSquads(s);
+    balanceWorkers(s);
+    s.squads = s.squads.filter((q) => q.alive);
+    s.bldgs = s.bldgs.filter((b) => b.alive);
+    updateVision(s);
+    const alive = [0, 1].map((t) => s.bldgs.some((b) => b.team === t && b.started));
+    if (!alive[0] || !alive[1]) end(s, alive[0] ? 0 : alive[1] ? 1 : -1, 'razed');
   }
 }
 
@@ -962,7 +1047,6 @@ function end(s, winner, why) {
 
 export function step(s, cmds) {
   s.events = [];
-  for (const e of s.ents) { e.px = e.x; e.py = e.y; }
   if (s.over) { s.tick++; return; }
   if (cmds) for (const c of cmds) applyCommand(s, c.slot, c.data);
   if (s.phase === P_PLAN) {
@@ -986,7 +1070,9 @@ export function hash(s) {
   let h = 2166136261 >>> 0;
   const mix = (v) => { h ^= v & 0xffffffff; h = Math.imul(h, 16777619) >>> 0; };
   mix(s.tick); mix(s.rng); mix(s.round); mix(s.phase); mix(s.nextId);
-  for (const e of s.ents) { if (!e.alive) continue; mix(e.id); mix(e.x); mix(e.y); mix(e.hp); mix(e.target); mix(e.queue.length); mix(e.carry); }
+  for (const q of s.squads) { if (!q.alive) continue; mix(q.id); mix(q.zone); mix(q.n); mix(q.hp); mix(q.next); mix(q.prog); mix(q.order); }
+  for (const b of s.bldgs) { if (!b.alive) continue; mix(b.id); mix(b.hp); mix(b.prog); mix(b.queue.length); }
+  for (const z of s.zones) { mix(z.workers[0]); mix(z.workers[1]); mix(z.ore); mix(z.gas); }
   for (const P of s.players) { mix(P.ore); mix(P.aether); mix(P.ap); for (const c of P.hand) mix(c); mix(P.deck.length); mix(P.discard.length); mix(P.ctrl); }
   return h >>> 0;
 }
