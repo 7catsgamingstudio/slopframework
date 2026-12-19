@@ -661,34 +661,41 @@ production building, a barracks, 3 workers and 6 resources.
 ready) then a 4 s resolve phase that the display animates. The whole logic
 tick runs at the start of the resolve phase: cards (alternately, one per
 side; the side that goes first swaps each round) → movement → combat →
-win check → economy → production → vision. A card is checked when it
-resolves; one no longer possible fizzles at no cost (`planCheck` runs the same
-checks for the client preview and the CPU). Each commander sends one
+win check → economy → building and production → vision. A card is checked
+when it resolves (`planCheck` runs the same checks for the client preview and
+the CPU). Each commander sends one
 `COMMIT`: the ordered hand indexes.
 
-**Economy.** Each worker on a base hex mines 1 a round (up to the hex's slots,
-until it runs dry). Production is round robin over a side's buildings (the
-start of the list rotates each round): a production building makes a worker
-(1) if its hex has a free slot; a barracks makes an army unit (2), taking
-turns over the types its tech allows (ranged at tech 1, cavalry at 2). The
-bank holds 10, plus 5 per store; past that, a store (1) is built
-automatically.
+**Economy.** The economy is the only thing that spends. Each worker on a
+base hex mines 1 a round (up to the hex's slots, until it runs dry). Each
+round it first builds toward its targets — production buildings (3 each) and
+barracks (5), in turn, while it can pay; a production building goes on a
+base with room (6 building slots a hex), else it founds a new base on the
+nearest free resource hex; a building that is razed is rebuilt the same way.
+Then production runs round robin over a side's buildings (the start of the
+list rotates each round): a production building makes a worker (1) if its
+hex has a free slot; a barracks makes an army unit (2), taking turns over
+the types its tech allows (ranged at tech 1, cavalry at 2). The bank holds
+10, plus 5 per store; past that, a store (1) is built automatically.
 
-**Cards.** Stances set what the whole army does every round until replaced:
-Advance (the nearest hex where you know enemy army stands, else enemy
-buildings), Retreat (home), Harass (the nearest known enemy workers, then
-buildings), Regroup (the hex nearest the army's average position). Economy
-cards are one-off and stack: Expand (+1 production building on a base with
-room — 6 building slots a hex — else a new base on the nearest free resource
-hex), Amass (+1 barracks), Fortify (garrison units in the main: they never
-move), Tech (6, then 10). Scouting: Scout (a runner reveals every hex on the
-way to the enemy main until it meets army), Watchers (a hidden lookout on
-the unseen hex nearest the enemy, lost when enemy army walks in). Tactics for
-this round's fights (Volley, Charge, Shield Wall) need the right units on
-the field. Multitask gives actions. Two race cards each (Levy and Bastion;
-Swarm and Burrow; Foresight and Echo). 2 actions a round; free cards take
-none. Hand of 5 drawn each round from a 15-card deck built before the match
-(at most 3 copies; ready-made decks per race).
+**Cards cost nothing.** Each one gives you something now or changes a
+behaviour, and a base card can always be played. Stances set what the whole
+army does every round until replaced: Advance (the nearest hex where you know
+enemy army stands, else enemy buildings), Retreat (home), Harass (the nearest
+known enemy workers, then buildings), Regroup (the hex nearest the army's
+average position); the stance you already have is a forced march (two hexes
+this round). Expand and Amass raise the economy's production-building and
+barracks targets (built as above). Fortify adds garrison units to the main
+(they never move). Tech raises the level (at the top: 2 cavalry instead).
+Scout (a runner reveals every hex on the way to the enemy main until it meets
+army), Watchers (a hidden lookout on the unseen hex nearest the enemy, lost
+when enemy army walks in; with nothing unseen, a scout). Tactics for this
+round's fights (Volley, Charge, Shield Wall) need the right units on the
+field, and are the only cards that can fizzle. Multitask gives actions. Two
+race cards each (Levy and Bastion; Swarm and Burrow; Foresight and Conjure).
+2 actions a round; cards marked no-action take none. Hand of 5 drawn each
+round from a 15-card deck built before the match (at most 3 copies;
+ready-made decks per race).
 
 **Movement and combat.** Every stack moves one hex a round toward its
 stance's goal; two stacks swapping hexes on the same road meet and the bigger

@@ -24,15 +24,16 @@ export const MAX_ROUNDS = 40;        // then the side with more left standing wi
 /** The economy and the war, in whole resources and units. */
 export const ECON = Object.freeze({
   startBank: 6, startWorkers: 3,
-  actions: 2,          // card plays a round; free cards take none
+  actions: 2,          // card plays a round; cards marked no-action take none (cards never cost resources)
   hand: 5,             // a fresh hand each round
   deckSize: 15, maxCopies: 3,
   bankBase: 10,        // resources you can hold with no stores; each store holds 5 more
   storeHolds: 5,
-  // Costs.
-  worker: 1, store: 1, production: 3, barracks: 5, unit: 2, tech: [6, 10], fortify: 4,
+  // What the economy pays when it builds or makes something on its own.
+  worker: 1, store: 1, production: 3, barracks: 5, unit: 2,
   buildSlots: 6,       // production buildings and barracks on one base hex
   fortifyAdds: 3,      // garrison units per Fortify
+  techMaxLevy: 2,      // cavalry that Tech gives once tech is at its highest
   counterKills: 2,     // each unit kills this many of the type it beats before the rest trade
   tradeHalf: true,     // in the trade each side loses half the other's remaining units (rounded up)
   razeWorkers: 1,      // workers an unopposed army unit kills a round

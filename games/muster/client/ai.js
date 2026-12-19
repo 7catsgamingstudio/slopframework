@@ -1,13 +1,13 @@
 // Muster CPU commander. Runs inside the sim (deterministic: integer scores,
 // ties by hand position), once per planning phase, and sees only what a human
 // would: its own side, and the enemy through its intel. It grows its economy
-// while it is safe, adds barracks and tech as income allows, fortifies when
+// while it is safe, raises its barracks target and tech as income allows, fortifies when
 // threatened, scouts when its news is old, and picks the army stance by
 // comparing its army with what it knows of the enemy's.
 import { DIFFICULTY } from './defs.js';
 import { CARDS } from './cards.js';
 import {
-  planCheck, armyCount, armyByType, workerCount, basesOf, mapOf, knownHex, incomeOf,
+  planCheck, armyCount, armyByType, workerCount, basesOf, mapOf, knownHex, incomeOf, buildPlan,
 } from './sim.js';
 import { NO_PICK } from './cmd.js';
 
@@ -33,7 +33,8 @@ function value(s, team, card, plan) {
   const P = s.players[team], smart = DIFFICULTY[s.diff].smart, f = card.fx[0];
   const mine = armyCount(s, team) + plan.units, foe = knownEnemy(s, team);
   const income = incomeOf(s, team), workers = workerCount(s, team);
-  const bases = basesOf(s, team).length;
+  const bp = buildPlan(s, team);
+  const pendProd = bp.wantProd + plan.prod, pendBar = bp.wantBar + plan.bars;
   const threatened = foe.near > 0 && foe.near * 10 > mine * 8;
   switch (f.op) {
     case 'stance': {
@@ -45,11 +46,12 @@ function value(s, team, card, plan) {
         if (P.stance === 'advance' && mine * 10 < foe.army * 8) return 'regroup';
         return P.stance === 'hold' && mine >= 3 ? 'regroup' : '';
       })();
+      if (P.stance === f.s) return want === f.s && (f.s === 'advance' || f.s === 'retreat') ? 40 : 0; // forced march
       return want === f.s ? 80 : 0;
     }
-    case 'expand': return threatened ? 10 : workers >= income + 1 || s.round <= 3 ? 70 : 45;
-    case 'amass': return income >= 4 + 2 * plan.bars ? (threatened ? 75 : 55) : 0;
-    case 'tech': return s.round >= (smart ? 3 : 6) ? (P.tech === 0 ? 76 : 62) : 0;
+    case 'expand': return pendProd >= 2 || threatened ? 10 : workers >= income + 1 || s.round <= 3 ? 70 : 45;
+    case 'amass': return pendBar >= 1 ? 5 : income >= 4 + 2 * bp.bar ? (threatened ? 75 : 55) : 0;
+    case 'tech': return P.tech >= 2 ? 50 : s.round >= (smart ? 3 : 6) ? (P.tech === 0 ? 76 : 62) : 0;
     case 'fortify': return threatened ? 72 : 0;
     case 'levy': return threatened || mine < foe.army ? 65 : 20;
     case 'scout': return !plan.scout && foe.stale >= (smart ? 3 : 5) ? 66 : 0;
@@ -58,7 +60,7 @@ function value(s, team, card, plan) {
     case 'burrow': return P.stance === 'advance' ? 35 : 0;
     case 'volley': case 'charge': case 'shieldwall': return P.stance === 'advance' && foe.army > 0 ? 45 : 0;
     case 'actions': return 70;
-    case 'echo': return P.bank - plan.bank >= 8 ? 30 : 0;
+    case 'echo': return 30;
   }
   return 0;
 }
@@ -66,7 +68,7 @@ function value(s, team, card, plan) {
 /** The CPU's commit for this planning phase: {plays, draft}. */
 export function aiPlan(s, team) {
   const P = s.players[team], plays = [];
-  const plan = { units: 0, bars: 0, bank: 0, stance: false, scout: false };
+  const plan = { units: 0, bars: 0, prod: 0, stance: false, scout: false };
   for (let guard = 0; guard < 10; guard++) {
     let best = null;
     for (let i = 0; i < P.hand.length; i++) {
@@ -85,9 +87,9 @@ export function aiPlan(s, team) {
       if (g.op === 'stance') plan.stance = true;
       if (g.op === 'levy') plan.units += g.n;
       if (g.op === 'amass') plan.bars++;
+      if (g.op === 'expand') plan.prod++;
       if (g.op === 'scout') plan.scout = true;
     }
-    plan.bank += best.card.cost;
   }
   return { plays, draft: NO_PICK };
 }

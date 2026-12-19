@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  init, step, hash, planCheck, workerCount, armyByType, basesOf, bankCap, mainOf, mapOf, P_PLAN, targetOf, regroupHex, snapshot,
+  init, step, hash, planCheck, workerCount, armyByType, basesOf, bankCap, mainOf, mapOf, P_PLAN, targetOf, regroupHex, snapshot, buildPlan,
 } from '../../games/muster/client/sim.js';
 import { encode, decodeCmd, NO_PICK } from '../../games/muster/client/cmd.js';
 import { CARDS, CARD_BY_ID, GENERIC, raceCards, poolOf, DEFAULT_DECKS, deckError, legalDeck } from '../../games/muster/client/cards.js';
@@ -119,46 +119,54 @@ test('muster: resources past what you can hold build stores', () => {
   assert.ok(evs.some((e) => e.k === 'build' && e.kind === 'store'));
 });
 
-test('muster: tech lets barracks make ranged, then cavalry; it costs more the second time', () => {
+test('muster: tech lets barracks make ranged, then cavalry; past the top it gives cavalry; cards cost nothing', () => {
   const s = solo();
-  s.players[0].bank = 30;
+  s.players[0].bank = 0;
   play(s, 'tech');
   assert.equal(s.players[0].tech, 1);
-  s.players[0].bank = 30;
-  quiet(s);
-  const [h] = give(s, 'tech');
-  assert.equal(planCheck(s, 0, [{ hand: h }]).results[0].cost, ECON.tech[1]);
-  commit(s, [{ hand: h }]);
-  finishRound(s);
+  play(s, 'tech');
   assert.equal(s.players[0].tech, 2);
   for (let i = 0; i < 4; i++) { s.players[0].bank = 30; play(s); }
   const a = armyByType(s, 0);
   assert.ok(a[MELEE] > 0 && a[RANGED] > 0 && a[CAV] > 0, String(a));
-  s.players[0].bank = 30;
-  quiet(s);
-  const [h2] = give(s, 'tech');
-  assert.equal(planCheck(s, 0, [{ hand: h2 }]).results[0].reason, 'Tech is at its highest');
+  const cav = a[CAV];
+  s.players[0].bank = 0;
+  const evs = play(s, 'tech');
+  assert.ok(evs.some((e) => e.k === 'made' && e.type === CAV && e.n === ECON.techMaxLevy));
+  assert.ok(armyByType(s, 0)[CAV] >= cav + ECON.techMaxLevy);
+  // No card in any pool asks for resources.
+  for (const c of CARDS) assert.equal(c.cost, undefined, c.id);
 });
 
-test('muster: expand adds production; with the bases full it founds a new base on the nearest free resource hex', () => {
+test('muster: Expand and Amass raise targets the economy builds toward when it can pay; a full base founds a new one', () => {
   const s = solo();
   const main = mainOf(s, 0);
+  s.players[0].bank = 0;
+  play(s, 'expand', 'amass');
+  assert.equal(s.players[0].econ, 2);
+  assert.equal(s.players[0].mil, 2);
+  // Mined 3 this round: only the production building (3) could be paid; the barracks waits.
+  assert.deepEqual([buildPlan(s, 0).wantProd, buildPlan(s, 0).wantBar], [0, 1]);
   s.players[0].bank = 20;
-  play(s, 'expand');
+  const evs = play(s);
   assert.equal(s.hexes[main].p[0].prod, 2);
+  assert.equal(s.hexes[main].p[0].bar, 2);
+  assert.deepEqual(evs.filter((e) => e.k === 'build' && e.kind !== 'store').map((e) => e.kind), ['barracks']);
+  // Fill the main; the next production building founds a base.
   s.hexes[main].p[0].prod = 4; s.hexes[main].p[0].bar = 2;
-  s.players[0].bank = 20;
-  const evs = play(s, 'expand');
-  const b = evs.find((e) => e.k === 'base');
+  s.players[0].econ = 4; s.players[0].mil = 2;
+  s.players[0].bank = 10;
+  const evs2 = play(s, 'expand');
+  const b = evs2.find((e) => e.k === 'base');
   assert.ok(b, 'a new base');
   assert.equal(s.hexes[b.hex].base, 0);
   assert.equal(basesOf(s, 0).length, 2);
   assert.equal(mapOf(s).dist[main][b.hex], 1);
-  // Amass with no room left anywhere is refused.
-  s.hexes[b.hex].p[0].prod = 6;
-  quiet(s);
-  const [h] = give(s, 'amass');
-  assert.equal(planCheck(s, 0, [{ hand: h }]).results[0].reason, 'No room for a barracks');
+  // Losing a building leaves the target: the economy rebuilds it.
+  s.hexes[main].p[0].bar = 1;
+  s.players[0].bank = 10;
+  play(s);
+  assert.equal(s.hexes[main].p[0].bar, 2);
 });
 
 test('muster: combat — each counter kills 2 of the type it beats, then the rest trade evenly', () => {
@@ -260,21 +268,36 @@ test('muster: fog of war — you see near your things; Scout runs to the enemy m
   assert.deepEqual(snapshot(b, 1, z).army, [0, 0, 0]);
 });
 
-test('muster: a card whose need is gone when it resolves fizzles at no cost', () => {
+test('muster: every base card can always be played; the same stance again is a forced march; a tactic whose units are gone fizzles', () => {
   const s = solo();
-  s.players[0].bank = 4;
+  s.players[0].bank = 0;
   quiet(s);
-  const [a, b] = give(s, 'expand', 'expand');
-  const chk = planCheck(s, 0, [{ hand: a }, { hand: b }]);
-  assert.ok(chk.results[0].ok);
-  assert.equal(chk.results[1].reason, 'Needs 3 resources');
-  // Both committed anyway: the second fizzles and costs nothing.
-  s.players[0].ap = 3;
-  commit(s, [{ hand: a }, { hand: b }]);
-  const plays = s.plays.filter((p) => p.team === 0);
-  assert.deepEqual(plays.map((p) => p.ok), [true, false]);
-  finishRound(s);
-  assert.equal(s.players[0].played, 1);
+  for (const id of ['advance', 'retreat', 'harass', 'regroup', 'expand', 'amass', 'fortify', 'tech', 'scout', 'watch', 'multitask']) {
+    const [h] = give(s, id);
+    assert.ok(planCheck(s, 0, [{ hand: h }]).results[0].ok, id);
+  }
+  s.players[0].hand = [];
+  // Forced march: two hexes in one round.
+  const M = mapOf(s), main = M.mains[0];
+  s.hexes[main].p[0].army = [4, 0, 0];
+  s.players[0].stance = 'advance';
+  const evs = play(s, 'advance');
+  const mv = evs.filter((e) => e.k === 'move' && e.team === 0);
+  assert.equal(mv.length, 2);
+  assert.equal(M.dist[main][mv[1].to], 2);
+  // Volley with no fight is refused in the plan; one committed anyway fizzles.
+  const t = solo();
+  const z = neutral(t);
+  t.hexes[z].p[0].army = [0, 3, 0]; t.hexes[z].p[1].army = [2, 0, 0];
+  quiet(t);
+  const [v] = give(t, 'volley');
+  assert.ok(planCheck(t, 0, [{ hand: v }]).results[0].ok);
+  t.hexes[z].p[1].army = [0, 0, 0];
+  assert.equal(planCheck(t, 0, [{ hand: v }]).results[0].reason, 'No fight for your ranged');
+  commit(t, [{ hand: v }]);
+  assert.deepEqual(t.plays.filter((p) => p.team === 0).map((p) => p.ok), [false]);
+  finishRound(t);
+  assert.equal(t.players[0].played, 0);
 });
 
 test('muster: CPU matches end; same seed, same game', () => {

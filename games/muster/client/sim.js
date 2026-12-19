@@ -5,7 +5,10 @@
 // tick, in this order:
 //
 //   1. Cards resolve, alternating one from each side (the first side swaps
-//      each round); a card that is no longer possible fizzles at no cost.
+//      each round). Cards cost nothing: each gives you something now (units,
+//      a garrison, a tech level, a scout) or changes a behaviour (the army's
+//      stance, how many production buildings and barracks the economy keeps).
+//      Only a tactic whose units are gone when it resolves fizzles.
 //   2. Movement. Every army stack moves one hex by its side's stance: Advance
 //      (to the contested front: the nearest hex where you know enemy army
 //      stands, else enemy buildings), Retreat (home), Harass (the nearest
@@ -22,7 +25,10 @@
 //   4. Economy. Each worker on a base hex mines 1 (up to the hex's worker
 //      slots, until the hex runs dry). What you cannot hold builds stores (1
 //      each, 5 more room) and the rest is lost.
-//   5. Production. Every building makes one thing, taking turns: production
+//   5. Building and production. The economy first builds toward its targets
+//      (Expand and Amass raise them): a production building costs 3 (on a
+//      base with room, else it founds a new base on the nearest free resource
+//      hex), a barracks 5. Then every building makes one thing, taking turns: production
 //      buildings make workers (1), barracks make army (2) — melee, then ranged
 //      (tech 1), then cavalry (tech 2), round and round.
 //
@@ -80,7 +86,7 @@ export function init(params, slots) {
     shuffle(s, deck);
     s.players.push({
       team: t, race, ctrl: t < humans ? t : -1, left: false,
-      bank: ECON.startBank, acc: 0, ap: 0, echo: false, tech: 0, stance: 'hold', rr: 0, tr: 0,
+      bank: ECON.startBank, acc: 0, ap: 0, echo: false, tech: 0, stance: 'hold', march: false, econ: 1, mil: 1, rr: 0, tr: 0,
       hand: [], deck, discard: [], commit: null, committed: false,
       mods: { volley: 0, charge: false, shield: 0 }, reveal: false, burrow: false,
       kills: 0, lost: 0, played: 0, mined: 0,
@@ -141,6 +147,21 @@ const isEcon = (d) => d.w + d.prod + d.bar + d.st > 0;
 
 /** What a side knows of a hex: the true state where it sees, else its last intel (or null). */
 export function knownHex(s, team, h) { return s.vis[team][h] ? snapshot(s, team, h) : s.intel[team][h]; }
+
+/** Where new units muster: the main if you hold it, else your first base (-1 if none). */
+function levyHex(s, team) {
+  const main = mainOf(s, team);
+  if (s.hexes[main].base === team) return main;
+  const b = basesOf(s, team);
+  return b.length ? b[0] : -1;
+}
+/** Production buildings and barracks a side has, and how many more its targets ask for. */
+export function buildPlan(s, team) {
+  let prod = 0, bar = 0;
+  for (const h of s.hexes) { prod += h.p[team].prod; bar += h.p[team].bar; }
+  const P = s.players[team];
+  return { prod, bar, wantProd: imax(0, P.econ - prod), wantBar: imax(0, P.mil - bar) };
+}
 
 /** The production building or barracks room on your bases, main first: a hex id or -1. */
 function roomAt(s, team, taken = []) {
@@ -217,73 +238,46 @@ function cpuCommit(s, P) {
 /** The planning budget for a side, for cardError and planCheck. */
 export function planCtx(s, team) {
   const P = s.players[team];
-  return { team, bank: P.bank, ap: P.ap, echo: P.echo, tech: P.tech, rooms: [], bases: [], watch: 0 };
-}
-
-/** What a card costs now (Tech by level; Echo doubles the next card). */
-export function cardCost(card, ctx) {
-  const base = card.fx[0].op === 'tech' ? ECON.tech[imin(ctx.tech, 1)] : card.cost;
-  return ctx.echo && card.fx[0].op !== 'echo' ? base * 2 : base;
+  return { team, ap: P.ap, echo: P.echo };
 }
 
 /** Why a card cannot be played now ('' if it can). ctx: the planning budget (planCtx), used up by earlier plays. */
 export function cardError(s, team, card, ctx) {
   if (ctx.ap < card.ap) return 'No actions left';
   if (card.req && armyByType(s, team)[card.req.type] < card.req.n) return `Needs ${card.req.n} ${['melee', 'ranged', 'cavalry'][card.req.type]} on the field`;
-  const cost = cardCost(card, ctx);
-  if (ctx.bank < cost) return `Needs ${cost} resources`;
-  const P = s.players[team];
-  for (const f of card.fx) {
-    switch (f.op) {
-      case 'stance': if (P.stance === f.s) return 'Already the stance'; break;
-      case 'expand': if (roomAt(s, team, ctx.rooms) < 0 && freeBase(s, team, ctx.bases) < 0) return 'No room to expand'; break;
-      case 'amass': if (roomAt(s, team, ctx.rooms) < 0) return 'No room for a barracks'; break;
-      case 'tech': if (ctx.tech >= 2) return 'Tech is at its highest'; break;
-      case 'fortify': case 'levy': if (s.hexes[mainOf(s, team)].base !== team) return 'Your main is lost'; break;
-      case 'watch': if (watchSpot(s, team) < 0 || ctx.watch) return 'Nothing left to watch'; break;
-      case 'volley': if (fightWith(s, team, 1) < 0) return 'No fight for your ranged'; break;
-    }
-  }
+  for (const f of card.fx) if (f.op === 'volley' && fightWith(s, team, 1) < 0) return 'No fight for your ranged';
   return '';
 }
 
 function spend(s, card, ctx) {
-  const cost = cardCost(card, ctx);
-  ctx.bank -= cost; ctx.ap -= card.ap;
+  ctx.ap -= card.ap;
   const isEcho = card.fx[0].op === 'echo';
   const times = ctx.echo && !isEcho ? 2 : 1;
   if (!isEcho) ctx.echo = false;
   for (let k = 0; k < times; k++) for (const f of card.fx) {
     if (f.op === 'actions') ctx.ap += f.n;
     else if (f.op === 'echo') ctx.echo = true;
-    else if (f.op === 'tech') ctx.tech++;
-    else if (f.op === 'amass') { const h = roomAt(s, ctx.team, ctx.rooms); if (h >= 0) ctx.rooms.push(h); }
-    else if (f.op === 'expand') {
-      const h = roomAt(s, ctx.team, ctx.rooms);
-      if (h >= 0) ctx.rooms.push(h); else { const b = freeBase(s, ctx.team, ctx.bases); if (b >= 0) ctx.bases.push(b); }
-    } else if (f.op === 'watch') ctx.watch++;
   }
 }
 
 /**
- * Preview a list of plays against the current state: per play {ok, reason,
- * cost}, and the resources and actions left. The sim resolves the same way,
+ * Preview a list of plays against the current state: per play {ok, reason},
+ * and the actions left. The sim resolves the same way,
  * except that the other side's plays (interleaved) may change things first.
  */
 export function planCheck(s, team, plays) {
   const P = s.players[team], ctx = planCtx(s, team), used = new Set(), out = [];
   for (const pl of plays) {
     const ci = P.hand[pl.hand];
-    if (ci == null || used.has(pl.hand)) { out.push({ ok: false, reason: 'Not in hand', cost: 0 }); continue; }
+    if (ci == null || used.has(pl.hand)) { out.push({ ok: false, reason: 'Not in hand' }); continue; }
     const card = CARDS[ci];
     const why = cardError(s, team, card, ctx);
-    if (why) { out.push({ ok: false, reason: why, cost: 0 }); continue; }
+    if (why) { out.push({ ok: false, reason: why }); continue; }
     used.add(pl.hand);
-    const cost = cardCost(card, ctx);
     spend(s, card, ctx);
-    out.push({ ok: true, reason: '', cost });
+    out.push({ ok: true, reason: '' });
   }
-  return { results: out, bank: ctx.bank, ap: ctx.ap };
+  return { results: out, ap: ctx.ap };
 }
 
 function resolvePlay(s, P, play, used) {
@@ -296,7 +290,7 @@ function resolvePlay(s, P, play, used) {
   ev(s, { k: 'play', team: P.team, card: ci, ok: !why, reason: why });
   if (why) return;
   used.add(play.hand);
-  P.bank -= cardCost(card, ctx); P.ap -= card.ap;
+  P.ap -= card.ap;
   P.played++;
   const isEcho = card.fx[0].op === 'echo';
   const times = P.echo && !isEcho ? 2 : 1;
@@ -307,20 +301,19 @@ function resolvePlay(s, P, play, used) {
 function applyEffect(s, P, f) {
   const t = P.team, M = mapOf(s);
   switch (f.op) {
-    case 'stance': P.stance = f.s; ev(s, { k: 'stance', team: t, s: f.s }); break;
-    case 'expand': {
-      const h = roomAt(s, t);
-      if (h >= 0) { s.hexes[h].p[t].prod++; ev(s, { k: 'build', team: t, hex: h, kind: 'production' }); break; }
-      const b = freeBase(s, t);
-      if (b < 0) break;
-      s.hexes[b].base = t; s.hexes[b].p[t].prod++;
-      ev(s, { k: 'base', team: t, hex: b });
-      break;
-    }
-    case 'amass': { const h = roomAt(s, t); if (h >= 0) { s.hexes[h].p[t].bar++; ev(s, { k: 'build', team: t, hex: h, kind: 'barracks' }); } break; }
+    case 'stance':
+      // Already the stance: a forced march (the army moves two hexes this round).
+      if (P.stance === f.s) { P.march = true; ev(s, { k: 'march', team: t, s: f.s }); break; }
+      P.stance = f.s; ev(s, { k: 'stance', team: t, s: f.s }); break;
+    case 'expand': P.econ++; ev(s, { k: 'target', team: t, kind: 'production', n: P.econ }); break;
+    case 'amass': P.mil++; ev(s, { k: 'target', team: t, kind: 'barracks', n: P.mil }); break;
     case 'fortify': { const h = mainOf(s, t); s.hexes[h].p[t].gar += f.n; ev(s, { k: 'garrison', team: t, hex: h, n: f.n }); break; }
-    case 'tech': if (P.tech < 2) { P.tech++; ev(s, { k: 'tech', team: t, level: P.tech }); } break;
-    case 'levy': { const h = mainOf(s, t); s.hexes[h].p[t].army[f.type] += f.n; ev(s, { k: 'made', team: t, hex: h, type: f.type, n: f.n }); break; }
+    case 'tech':
+      if (P.tech < 2) { P.tech++; ev(s, { k: 'tech', team: t, level: P.tech }); break; }
+      // Tech at its highest: veterans instead.
+      applyEffect(s, P, { op: 'levy', type: 2, n: ECON.techMaxLevy });
+      break;
+    case 'levy': { const h = levyHex(s, t); if (h < 0) break; s.hexes[h].p[t].army[f.type] += f.n; ev(s, { k: 'made', team: t, hex: h, type: f.type, n: f.n }); break; }
     case 'scout': {
       // The runner walks from the main toward the enemy main and stops at the first hex with enemy army.
       const foe = M.mains[1 - t];
@@ -335,7 +328,12 @@ function applyEffect(s, P, f) {
       ev(s, { k: 'run', team: t, path });
       break;
     }
-    case 'watch': { const h = watchSpot(s, t); if (h >= 0) { s.watchers.push({ team: t, hex: h }); ev(s, { k: 'watch', team: t, hex: h }); } break; }
+    case 'watch': {
+      const h = watchSpot(s, t);
+      // Nothing left unseen: the watcher runs a scouting route instead.
+      if (h < 0) { applyEffect(s, P, { op: 'scout' }); break; }
+      s.watchers.push({ team: t, hex: h }); ev(s, { k: 'watch', team: t, hex: h }); break;
+    }
     case 'reveal': P.reveal = true; break;
     case 'burrow': P.burrow = true; break;
     case 'volley': P.mods.volley += f.n; break;
@@ -347,7 +345,7 @@ function applyEffect(s, P, f) {
 }
 
 function resolveRound(s) {
-  for (const P of s.players) { P.reveal = false; P.burrow = false; P.mods = { volley: 0, charge: false, shield: 0 }; }
+  for (const P of s.players) { P.reveal = false; P.burrow = false; P.march = false; P.mods = { volley: 0, charge: false, shield: 0 }; }
   s.runs = [[], []];
   s.plays = [];
   const first = s.round % 2, order = [s.players[first], s.players[1 - first]];
@@ -423,8 +421,21 @@ export function regroupHex(s, team, fallback) {
 }
 
 function move(s) {
+  movePass(s, [0, 1]);
+  // Forced marches: a second step for those sides.
+  const again = [0, 1].filter((t) => s.players[t].march);
+  if (again.length) movePass(s, again);
+  // Watchers are found by any enemy army on their hex.
+  s.watchers = s.watchers.filter((w) => {
+    if (sum3(s.hexes[w.hex].p[1 - w.team].army) === 0) return true;
+    ev(s, { k: 'watchlost', team: w.team, hex: w.hex });
+    return false;
+  });
+}
+
+function movePass(s, teams) {
   const M = mapOf(s), moves = [];
-  for (let t = 0; t < 2; t++) {
+  for (const t of teams) {
     for (const h of s.hexes) {
       const a = h.p[t].army;
       if (!sum3(a)) continue;
@@ -445,12 +456,6 @@ function move(s) {
     for (let k = 0; k < 3; k++) s.hexes[m.to].p[m.team].army[k] += m.n[k];
     ev(s, { k: 'move', team: m.team, from: m.from, to: m.to, n: m.n });
   }
-  // Watchers are found by any enemy army on their hex.
-  s.watchers = s.watchers.filter((w) => {
-    if (sum3(s.hexes[w.hex].p[1 - w.team].army) === 0) return true;
-    ev(s, { k: 'watchlost', team: w.team, hex: w.hex });
-    return false;
-  });
 }
 
 // --- combat ---------------------------------------------------------------------------------------------------
@@ -553,8 +558,32 @@ function economy(s) {
   }
 }
 
+/** The economy builds toward its targets: a production building, then a barracks, in turn, while it can pay. */
+function build(s, t) {
+  const P = s.players[t];
+  for (let guard = 0; guard < 24; guard++) {
+    const bp = buildPlan(s, t);
+    let built = false;
+    if (bp.wantProd && P.bank >= ECON.production) {
+      const h = roomAt(s, t);
+      if (h >= 0) { s.hexes[h].p[t].prod++; P.bank -= ECON.production; built = true; ev(s, { k: 'build', team: t, hex: h, kind: 'production' }); }
+      else {
+        // Every base is full: the new production building founds a base.
+        const b = freeBase(s, t);
+        if (b >= 0) { s.hexes[b].base = t; s.hexes[b].p[t].prod++; P.bank -= ECON.production; built = true; ev(s, { k: 'base', team: t, hex: b }); }
+      }
+    }
+    if (bp.wantBar && P.bank >= ECON.barracks) {
+      const h = roomAt(s, t);
+      if (h >= 0) { s.hexes[h].p[t].bar++; P.bank -= ECON.barracks; built = true; ev(s, { k: 'build', team: t, hex: h, kind: 'barracks' }); }
+    }
+    if (!built) return;
+  }
+}
+
 function production(s) {
   const M = mapOf(s);
+  for (let t = 0; t < 2; t++) build(s, t);
   for (let t = 0; t < 2; t++) {
     const P = s.players[t], list = [];
     for (const h of s.hexes) {
@@ -674,7 +703,7 @@ export function hash(s) {
   const mix = (v) => { h ^= v & 0xffffffff; h = Math.imul(h, 16777619) >>> 0; };
   mix(s.tick); mix(s.rng); mix(s.round); mix(s.phase);
   for (const x of s.hexes) { mix(x.res); mix(x.base); for (const d of x.p) { mix(d.w); mix(d.prod); mix(d.bar); mix(d.st); mix(d.gar); mix(d.army[0]); mix(d.army[1]); mix(d.army[2]); } }
-  for (const P of s.players) { mix(P.bank); mix(P.ap); mix(P.tech); mix(P.rr); mix(P.tr); for (const c of P.hand) mix(c); mix(P.deck.length); mix(P.discard.length); mix(P.ctrl); }
+  for (const P of s.players) { mix(P.bank); mix(P.ap); mix(P.tech); mix(P.econ); mix(P.mil); mix(P.rr); mix(P.tr); for (const c of P.hand) mix(c); mix(P.deck.length); mix(P.discard.length); mix(P.ctrl); }
   return h >>> 0;
 }
 

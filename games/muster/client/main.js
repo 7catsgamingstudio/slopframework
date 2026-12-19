@@ -9,7 +9,7 @@ import {
   RoomList, drawOpenRooms,
 } from '../lib/slop/index.js';
 import {
-  musterSim, P_PLAN, P_RESOLVE, planCheck, armyByType, workerCount, basesOf, bankCap, incomeOf, garrisonOf, knownHex, cardCost, planCtx,
+  musterSim, P_PLAN, P_RESOLVE, planCheck, armyByType, workerCount, basesOf, bankCap, incomeOf, garrisonOf, knownHex, buildPlan,
 } from './sim.js';
 import { encode, MAX_PLAYS } from './cmd.js';
 import { CARDS, poolOf, DEFAULT_DECKS, deckError } from './cards.js';
@@ -211,6 +211,12 @@ function onTick(g) {
       case 'stance':
         if (live && (team < 0 || ev.team === team)) pushMsg(`${who(g, ev.team)}: army ${STANCE_NAMES[ev.s].toLowerCase()}.`, TEAM_COLORS[ev.team]);
         break;
+      case 'march':
+        if (live && (team < 0 || ev.team === team)) pushMsg(`${who(g, ev.team)}: forced march — two hexes this round.`, TEAM_COLORS[ev.team]);
+        break;
+      case 'target':
+        if (live && (team < 0 || ev.team === team)) pushMsg(`${who(g, ev.team)}: ${ev.kind} target ${ev.n} — built as soon as it can be paid.`, '#ffe3a0');
+        break;
       case 'watchlost':
         if (live && ev.team === team) pushMsg('A watcher was found and lost.', '#ff9a7a');
         break;
@@ -260,7 +266,7 @@ function cardArt(b, card, race, ax, ay, aw, ah, k, frame) {
   txt(b, GLYPH[card.id] || '✦', ax + aw / 2, ay + ah / 2 + 12 * k, { size: 34 * k, align: 'center', color: frame });
 }
 
-/** Draw a card face. o: {race, dim, err, num, glow, cost, count} */
+/** Draw a card face. o: {race, dim, err, num, glow, count} */
 function drawCardFace(b, card, x, y, w, h, o = {}) {
   const k = w / 128, frame = card.race >= 0 ? RACE_FRAME[card.race] : '#b8c4d0';
   if (o.glow) b.rect(x - 4, y - 4, w + 8, h + 8, alphaHex(o.glow, 0.55), 12 * k);
@@ -270,13 +276,8 @@ function drawCardFace(b, card, x, y, w, h, o = {}) {
   const ax = x + 8 * k, ay = y + 26 * k, aw = w - 16 * k, ah = 58 * k;
   b.gradientRect(ax, ay, aw, ah, alphaHex(frame, 0.35), '#15120e', 4 * k);
   cardArt(b, card, o.race ?? Math.max(0, card.race), ax, ay, aw, ah, k, frame);
-  // Cost (resources); free cards take no action.
-  const cost = o.cost ?? card.cost;
-  if (cost) {
-    b.circle(x + 13 * k, y + 13 * k, 11 * k, '#1f7a8a'); b.ring(x + 13 * k, y + 13 * k, 11 * k, '#9ff0ff', 1.5);
-    txt(b, String(cost), x + 13 * k, y + 17 * k, { size: 12 * k, weight: 900, align: 'center', color: '#ffffff' });
-  }
-  if (card.ap === 0) txt(b, 'FREE', x + 13 * k, y + (cost ? 36 : 17) * k, { size: 8 * k, weight: 900, align: 'center', color: '#7fe3ff' });
+  // Cards cost no resources; some take no action.
+  if (card.ap === 0) txt(b, 'NO ACT', x + 14 * k, y + 17 * k, { size: 7 * k, weight: 900, align: 'center', color: '#7fe3ff' });
   txt(b, card.name, x + w / 2 + 8 * k, y + 17 * k, { size: 10.5 * k, weight: 800, align: 'center', color: '#fff2d0', maxWidth: w - 34 * k });
   txt(b, `${TYPE_LABEL[card.type]} · ${card.race >= 0 ? RACES[card.race].short : 'Any'}`, x + w / 2, y + 96 * k, { size: 8.5 * k, weight: 800, align: 'center', color: frame });
   let ty = y + 108 * k;
@@ -478,13 +479,18 @@ function drawHand(g, b, width, height, cw, ch, handY) {
   const s = g.sess.state, me = myPlayer(g), p = input.pointer, plan = planning(g);
   const n = me.hand.length;
   const chk = planCheck(s, g.team, g.plan);
-  const bank = plan ? chk.bank : me.bank, ap = plan ? chk.ap : me.ap;
+  const bank = me.bank, ap = plan ? chk.ap : me.ap, bp = buildPlan(s, g.team);
+  const want = [bp.wantProd ? `${bp.wantProd} production` : '', bp.wantBar ? `${bp.wantBar} barracks` : ''].filter(Boolean).join(', ');
   const bx = 14, by = handY - 58, compact = width < 640;
   b.rect(bx - 6, by - 4, 266, 52, '#17130ee8', 8);
   b.circle(bx + 10, by + 12, 8, '#5fd0e0');
   txt(b, `${bank}`, bx + 24, by + 18, { size: 18, weight: 900, color: '#9ff0ff' });
   txt(b, `/${bankCap(s, g.team)}  +${incomeOf(s, g.team)}/round`, bx + 24 + String(bank).length * 11, by + 18, { size: 11, weight: 800, color: '#a8c8d0' });
-  txt(b, `Tech ${me.tech} · ${STANCE_NAMES[me.stance]}`, bx, by + 38, { size: 11, weight: 800, color: '#c8bca4' });
+  txt(b, `Tech ${me.tech} · ${STANCE_NAMES[me.stance]}`, bx, by + 38, { size: 11, weight: 800, color: '#c8bca4', maxWidth: 170 });
+  if (want) {
+    b.rect(bx - 6, by - 26, 266, 20, '#17130ee8', 6);
+    txt(b, `Economy will build: ${want}`, bx, by - 11, { size: 11, weight: 800, color: '#ffe3a0', maxWidth: 254 });
+  }
   txt(b, 'ACTIONS', bx + 180, by + 12, { size: 9, weight: 900, color: '#a89a80' });
   for (let i = 0; i < Math.max(ap, ECON.actions); i++) b.rect(bx + 180 + i * 16, by + 20, 12, 18, i < ap ? '#e0ac3c' : '#3a3024', 3);
   drawDeckWidget(g, b, me, compact ? { x: width - 140, y: handY - 104, w: 130, h: 40 } : { x: bx + 270, y: by, w: 150, h: 44 });
@@ -497,7 +503,6 @@ function drawHand(g, b, width, height, cw, ch, handY) {
   if (over >= 0) g.overHud = true;
   const order = [...Array(n).keys()].filter((i) => i !== over);
   if (over >= 0) order.push(over);
-  const ctx = planCtx(s, g.team);
   for (const i of order) {
     const card = CARDS[me.hand[i]];
     const pi = g.plan.findIndex((pl) => pl.hand === i);
@@ -510,7 +515,7 @@ function drawHand(g, b, width, height, cw, ch, handY) {
     const lift = i === over ? 22 : pi >= 0 ? 14 : 0;
     const big = i === over ? 1.12 : 1;
     const w = cw * big, h = ch * big, x = x0 + i * step - (w - cw) / 2, y = handY - lift - (h - ch);
-    drawCardFace(b, card, x, y, w, h, { race: me.race, dim: !plan, err, num: pi >= 0 ? pi + 1 : 0, glow: pi >= 0 ? '#e0ac3c' : '', cost: cardCost(card, { ...ctx, echo: false }) });
+    drawCardFace(b, card, x, y, w, h, { race: me.race, dim: !plan, err, num: pi >= 0 ? pi + 1 : 0, glow: pi >= 0 ? '#e0ac3c' : '' });
   }
   if (over >= 0 && p.pressed && plan) clickCard(g, over);
   const rr = compact ? { x: width - 130, y: handY - 58, w: 120, h: 44 } : { x: width - 170, y: handY - 58, w: 156, h: 44 };
@@ -547,7 +552,7 @@ function drawPlanList(g, b, width, handY) {
   let lines = [];
   if (me && planning(g) && g.plan.length) {
     const chk = planCheck(s, g.team, g.plan);
-    lines = g.plan.map((pl, i) => ({ text: `${i + 1}. ${CARDS[me.hand[pl.hand]].name}`, sub: chk.results[i].ok ? (chk.results[i].cost ? `${chk.results[i].cost} res` : 'free') : chk.results[i].reason, ok: chk.results[i].ok, i }));
+    lines = g.plan.map((pl, i) => ({ text: `${i + 1}. ${CARDS[me.hand[pl.hand]].name}`, sub: chk.results[i].ok ? '' : chk.results[i].reason, ok: chk.results[i].ok, i }));
   } else if (s.phase === P_RESOLVE && s.plays.length && app.time - (g.revealAt || 0) < 8) {
     lines = s.plays.filter((pl) => g.team < 0 || pl.team === g.team).map((pl) => ({ text: CARDS[pl.card].name, sub: pl.ok ? '' : pl.reason, ok: pl.ok, team: pl.team }));
     if (lines.length > 12) lines = lines.slice(0, 12);
@@ -810,11 +815,11 @@ function howScreen(onBack) {
   ui.panel('how', { w: 720, title: 'How to Play' }, () => {
     const L = (t) => ui.label(t, { size: 13, dim: true });
     L('Win by taking the enemy main base, or by razing every base they have. The map is a dozen or so hexes; each turn both commanders plan with cards, then the round resolves at once and both see what happened.');
-    L('The economy runs itself. Workers mine 1 resource each on a base hex (up to its slots, until the hex runs dry). Each production building makes a worker a round, each barracks an army unit (taking turns between the types your tech allows). Spare resources past what you can hold build stores.');
-    L('Cards are orders and pick no targets. Stances — Advance, Retreat, Harass, Regroup — set what your whole army does every round until you play another. Economy cards are one-off and stack: Expand (+1 production, or a new base when yours are full), Amass (+1 barracks), Fortify (a garrison that never leaves your main), Tech (ranged at 1, cavalry at 2).');
+    L('The economy runs itself and is the only thing that spends. Workers mine 1 resource each on a base hex (up to its slots, until the hex runs dry). Each round it first builds toward its targets, then each production building makes a worker (1) and each barracks an army unit (2, taking turns between the types your tech allows). Resources past what you can hold build stores.');
+    L('Cards are orders: they cost nothing and pick no targets. Each gives you something now or changes a behaviour. Stances — Advance, Retreat, Harass, Regroup — set what your whole army does every round until you play another (the same one again is a forced march: two hexes). Expand and Amass raise how many production buildings and barracks your economy keeps; it builds them itself as soon as it can pay (3 and 5), founding a new base when your bases are full. Fortify adds a garrison that never leaves your main; Tech unlocks ranged at 1 and cavalry at 2.');
     L('Armies move one hex a round. Where both sides stand on a hex they fight: melee beats cavalry, cavalry beats ranged, ranged beats melee — each unit kills 2 of the type it beats first, then the rest trade evenly. A side left with no forces on a hex loses its workers and buildings there.');
     L('Fog of war: you see hexes where you have something, and the ones next to them. Elsewhere you see what you saw last, and when. Scout sends a runner to the enemy main; Watchers leave a hidden lookout.');
-    L(`Your deck: ${ECON.deckSize} cards from your race's pool, at most ${ECON.maxCopies} of each (Decks on the menu). Each round you draw ${ECON.hand} and may play ${ECON.actions}; free cards take no action. Both plans resolve one card each in turn; a card no longer possible fizzles at no cost. You see how many cards the enemy played, not which.`);
+    L(`Your deck: ${ECON.deckSize} cards from your race's pool, at most ${ECON.maxCopies} of each (Decks on the menu). Each round you draw ${ECON.hand} and may play ${ECON.actions}; cards marked NO ACT take none. Both plans resolve one card each in turn; only a tactic whose units are gone by then fizzles. You see how many cards the enemy played, not which.`);
     L('Controls: click a card (or 1–9) to add it to the plan, again to remove · Enter/Space: Ready · Tab: your deck · drag, WASD or arrows to pan, wheel to zoom · rest on a hex (or hold Shift) for details.');
     if (ui.button('Back') || ui.back()) onBack();
   });
