@@ -98,6 +98,8 @@ func TestDuel(t *testing.T) {
 	}
 	a.msg("race", map[string]any{"race": 2})
 	b.msg("race", map[string]any{"race": 7}) // out of range: ignored (random)
+	a.msg("deck", map[string]any{"deck": []int{0, 0, 1, 2, 3, 4, 4, 4, 5, 5, 7, 6, 8, 13, 18}})
+	b.msg("deck", map[string]any{"deck": make([]int, 16)}) // too many cards: ignored
 	a.msg("ready", map[string]any{"ready": true})
 	b.msg("ready", map[string]any{"ready": true})
 	st := a.evt("ls.start")
@@ -106,6 +108,10 @@ func TestDuel(t *testing.T) {
 	races := p["races"].([]any)
 	if races[0].(float64) != 2 || races[1].(float64) != -1 || p["humans"].(float64) != 2 || p["plan"].(float64) != PlanSeconds {
 		t.Fatalf("params: %v", p)
+	}
+	decks := p["decks"].([]any)
+	if d := decks[0].([]any); len(d) != 15 || d[13].(float64) != 13 || decks[1] != nil || p["map"].(float64) != -1 {
+		t.Fatalf("decks: %v", p)
 	}
 	if st["slot"].(float64) != 0 {
 		t.Fatalf("slot: %v", st["slot"])

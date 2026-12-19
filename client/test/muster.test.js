@@ -1,307 +1,303 @@
-// Muster logic layer: card data, commands, zones, planning checks, economy,
-// construction, production, Lanchester combat, fog of war and scouting,
-// fizzles, CPU matches. (The display layer is client-only and not tested here.)
+// Muster logic layer (the hex model): card data and decks, maps, commands,
+// mining and stores, round-robin production, tech, expanding, hard-counter
+// combat and razing, stances, fog of war and scouting, fizzles, the win, CPU
+// matches. (The display layer is client-only and not tested here.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  init, step, hash, newSquad, planCheck, hallsOf, workerCount, armyCount, hasBuilding, buildingsOf, P_PLAN, P_BATTLE, mainOf,
-  knownZone, rallyZone,
+  init, step, hash, planCheck, workerCount, armyByType, basesOf, bankCap, mainOf, mapOf, P_PLAN, targetOf, regroupHex, snapshot,
 } from '../../games/muster/client/sim.js';
 import { encode, decodeCmd, NO_PICK } from '../../games/muster/client/cmd.js';
-import { CARDS, CARD_BY_ID, STARTERS, GENERIC, raceCards } from '../../games/muster/client/cards.js';
-import {
-  UNITS, BUILDINGS, S, BATTLE, buildMap, W, H, walkable, ECON, ORDERS, ZONE_COUNT, ZDIST, NEIGHBOURS, ROADS, mirrorZone, zoneSlots, COMBAT_EVERY,
-} from '../../games/muster/client/defs.js';
+import { CARDS, CARD_BY_ID, GENERIC, raceCards, poolOf, DEFAULT_DECKS, deckError, legalDeck } from '../../games/muster/client/cards.js';
+import { ECON, MAPS, buildMap, BEATS, MELEE, RANGED, CAV, RACE_ART, UNITS, BUILDINGS } from '../../games/muster/client/defs.js';
 
 const slots1 = [{ slot: 0, id: 'a', name: 'A' }];
-const OPS = new Set(['build', 'expand', 'train', 'workers', 'research', 'attack', 'fallback', 'raid', 'scout', 'watch', 'reveal', 'status', 'hex', 'strike', 'heal', 'draw', 'actions', 'echo', 'draftMore']);
-const solo = (o = {}) => init({ seed: 7, races: [0, 1], humans: 1, plan: 0, ...o }, slots1);
-const commit = (s, plays, draft = NO_PICK) => step(s, [{ slot: 0, data: encode.commit(plays, draft) }]);
-const mine = (s) => s.plays.filter((p) => p.team === 0);
+const OPS = new Set(['stance', 'expand', 'amass', 'fortify', 'tech', 'levy', 'scout', 'watch', 'reveal', 'burrow', 'volley', 'charge', 'shieldwall', 'actions', 'echo']);
+const solo = (o = {}) => init({ seed: 7, races: [0, 1], map: 0, humans: 1, plan: 0, ...o }, slots1);
+const commit = (s, plays) => step(s, [{ slot: 0, data: encode.commit(plays) }]);
 /** Put cards in side 0's hand (by id) and return their hand indexes. */
 const give = (s, ...ids) => ids.map((id) => { s.players[0].hand.push(CARD_BY_ID[id]); return s.players[0].hand.length - 1; });
-const runBattle = (s) => { while (s.phase !== P_PLAN && !s.over) step(s, []); };
-/** Keep side 1 (the CPU) quiet: an empty hand each round. */
-const quiet = (s) => { s.players[1].hand = []; s.players[1].commit = { plays: [], draft: NO_PICK }; };
-/** A finished building of `type` for `team` in its main. */
-function place(s, team, type, zone = mainOf(team)) {
-  const used = new Set(s.bldgs.filter((b) => b.zone === zone && b.slot >= 0).map((b) => b.slot));
-  let slot = 0;
-  while (used.has(slot)) slot++;
-  const B = BUILDINGS[type];
-  const b = { id: s.nextId++, team, type, zone, slot: B.hall ? -1 : slot, hp: B.hp, maxHp: B.hp, done: true, started: true, prog: B.buildTicks, queue: [], prodLeft: 0, alive: true, hitAt: -99 };
-  s.bldgs.push(b);
-  return b;
+const finishRound = (s) => { while (s.phase !== P_PLAN && !s.over) step(s, []); };
+/** Keep side 1 (the CPU) quiet this round. */
+const quiet = (s) => { s.players[1].commit = { plays: [], draft: NO_PICK }; };
+/** Play cards (by id) for side 0 and resolve the round; returns that tick's events. */
+function play(s, ...ids) {
+  quiet(s);
+  const hs = give(s, ...ids);
+  commit(s, hs.map((hand) => ({ hand })));
+  const evs = s.events;
+  finishRound(s);
+  return evs;
 }
-/** Run combat exchanges only (no economy or orders) between whatever stands in a zone. */
-function fight(s, exchanges) { for (let i = 0; i < exchanges * COMBAT_EVERY; i++) step(s, []); }
+/** A neutral hex (no slots, no base) for staged fights. */
+const neutral = (s) => mapOf(s).hexes.find((h) => !h.slots && s.hexes[h.id].base < 0).id;
 
-test('muster: 20 cards per race, 6 generic, valid effects, tech tree, starters and zones', () => {
-  for (let r = 0; r < 3; r++) assert.equal(raceCards(r).length, 20);
-  assert.equal(GENERIC.length, 6);
-  assert.equal(CARDS.length, 66);
-  assert.equal(new Set(CARDS.map((c) => c.id)).size, 66);
+test('muster: cards, pools and ready-made decks are legal; maps are mirror-symmetric and connected', () => {
   for (const c of CARDS) {
-    assert.ok(c.fx.length && c.text && c.name, c.id);
-    assert.equal(c.target, undefined, `${c.id} picks no target`);
-    for (const f of c.fx) {
-      assert.ok(OPS.has(f.op), `${c.id}: ${f.op}`);
-      if (f.op === 'train') { assert.ok(UNITS[f.unit], `${c.id}: ${f.unit}`); assert.ok(c.req.some((r) => r.bldg === UNITS[f.unit].at), `${c.id} needs ${UNITS[f.unit].at}`); }
-      if (f.op === 'build') assert.ok(BUILDINGS[f.bldg], c.id);
+    assert.ok(c.fx.length && c.fx.every((f) => OPS.has(f.op)), c.id);
+    assert.ok(c.name && c.text && c.type, c.id);
+  }
+  assert.equal(GENERIC.length, 14);
+  for (let r = 0; r < 3; r++) {
+    assert.equal(raceCards(r).length, 2);
+    assert.equal(deckError(r, DEFAULT_DECKS[r]), '', `race ${r}`);
+    assert.equal(poolOf(r).length, 16);
+    // Art for each race's pieces exists.
+    for (const u of [...RACE_ART[r].units, RACE_ART[r].worker, RACE_ART[r].garrison]) assert.ok(UNITS[u], u);
+    for (const b of ['base', 'production', 'barracks', 'store']) assert.ok(BUILDINGS[RACE_ART[r][b]], RACE_ART[r][b]);
+  }
+  assert.match(deckError(0, DEFAULT_DECKS[0].slice(1)), /15/);
+  assert.match(deckError(0, [...DEFAULT_DECKS[0].slice(1), CARD_BY_ID.swarm]), /another race/);
+  assert.match(deckError(0, [...DEFAULT_DECKS[0].slice(4), ...Array(4).fill(CARD_BY_ID.expand)]), /copies/);
+  assert.deepEqual(legalDeck(1, [1, 2]), DEFAULT_DECKS[1]);
+  assert.deepEqual(BEATS, [CAV, MELEE, RANGED]);
+  MAPS.forEach((_, i) => {
+    const M = buildMap(i);
+    assert.ok(M.hexes.length >= 10 && M.hexes.length <= 16, M.name);
+    for (const h of M.hexes) {
+      const m = M.hexes[M.mirror[h.id]];
+      assert.equal(m.kind, h.kind); assert.equal(m.res, h.res);
+      for (const n of h.nb) assert.ok(M.hexes[n].nb.includes(h.id));
+      for (const z of M.hexes) assert.ok(M.dist[h.id][z.id] < 99, 'connected');
     }
-    assert.ok(c.ore >= 0 && c.aether >= 0, c.id);
-  }
-  for (const [id, u] of Object.entries(UNITS)) {
-    const B = BUILDINGS[u.at];
-    assert.ok(B && B.race === u.race && B.trains.includes(id), id);
-    assert.ok(u.move >= 1 && u.move <= 3, id);
-  }
-  for (const [id, B] of Object.entries(BUILDINGS)) for (const r of B.req) assert.equal(BUILDINGS[r].race, B.race, id);
-  for (let r = 0; r < 3; r++) for (const [id, B] of Object.entries(BUILDINGS)) if (B.race === r && !B.hall) assert.ok(CARD_BY_ID[`b_${id}`] != null, id);
-  STARTERS.forEach((d, r) => {
-    assert.equal(d.length, 12);
-    for (const ci of d) assert.ok(CARDS[ci].race === r || CARDS[ci].race === -1, CARDS[ci].id);
+    assert.equal(M.mirror[M.mains[0]], M.mains[1]);
+    assert.ok(M.dist[M.mains[0]][M.mains[1]] >= 3);
   });
-  // The map is the same for both sides; so is the zone graph, and every zone can reach every other.
-  const m = buildMap();
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) assert.equal(m.t[y * W + x], m.t[(H - 1 - y) * W + (W - 1 - x)]);
-  for (const b of m.bases) assert.ok(walkable(m.t[Math.floor(b.hall[1] / 1000) * W + Math.floor(b.hall[0] / 1000)]), b.name);
-  assert.equal(m.bases.length, ZONE_COUNT);
-  for (const [a, b, c] of ROADS) assert.ok(ROADS.some(([x, y, k]) => k === c && ((x === mirrorZone(a) && y === mirrorZone(b)) || (x === mirrorZone(b) && y === mirrorZone(a)))), `${a}-${b}`);
-  for (let a = 0; a < ZONE_COUNT; a++) for (let b = 0; b < ZONE_COUNT; b++) assert.ok(ZDIST[a][b] < 10, `${a}->${b}`);
-  assert.equal(ZDIST[0][6], ZDIST[6][0]);
-  assert.ok(NEIGHBOURS[3].length >= 4, 'the centre is a crossroads');
-  assert.equal(zoneSlots(0), 8);
 });
 
 test('muster: commit encoding round-trips', () => {
-  const d = decodeCmd(encode.commit([{ hand: 2 }, { hand: 0 }], 1));
-  assert.deepEqual(d.plays.map((p) => p.hand), [2, 0]);
-  assert.equal(d.draft, 1);
-  assert.equal(decodeCmd(new Uint8Array([1, 5])), null);
+  const c = decodeCmd(encode.commit([{ hand: 3 }, { hand: 0 }]));
+  assert.deepEqual(c.plays.map((p) => p.hand), [3, 0]);
 });
 
-test('muster: start state — a town hall and workers in each main; a fresh hand; you know where the enemy starts', () => {
+test('muster: start state — a base with production, barracks and workers in each main; a hand of 5; you know where the enemy starts', () => {
   const s = solo();
-  assert.equal(s.phase, P_PLAN);
+  const M = mapOf(s);
   for (let t = 0; t < 2; t++) {
-    const P = s.players[t];
-    assert.equal(hallsOf(s, t).length, 1);
-    assert.equal(hallsOf(s, t)[0].zone, mainOf(t));
-    assert.equal(s.zones[mainOf(t)].workers[t], ECON.startWorkers);
-    assert.equal(P.ore, ECON.startOre);
-    assert.equal(P.ap, ECON.actions);
-    assert.equal(P.hand.length, ECON.hand);
-    assert.equal(P.draft.length, ECON.draftChoices);
-    assert.equal(P.hand.length + P.deck.length, 12);
+    const d = s.hexes[M.mains[t]].p[t];
+    assert.equal(s.hexes[M.mains[t]].base, t);
+    assert.deepEqual([d.w, d.prod, d.bar], [ECON.startWorkers, 1, 1]);
+    assert.equal(s.players[t].bank, ECON.startBank);
+    assert.equal(s.players[t].hand.length, ECON.hand);
+    assert.equal(s.players[t].hand.length + s.players[t].deck.length, ECON.deckSize);
+    assert.ok(s.vis[t][M.mains[t]]);
+    assert.ok(!s.vis[t][M.mains[1 - t]]);
+    assert.ok(s.intel[t][M.mains[1 - t]].base);
   }
-  // Side 0 sees its main, not the enemy's; it knows the enemy town hall from the start.
-  assert.ok(s.vis[0][0] && !s.vis[0][6]);
-  const k = knownZone(s, 0, 6);
-  assert.equal(k.bldgs.length, 1);
-  assert.equal(k.at, 0);
+  assert.equal(s.phase, P_PLAN);
+  assert.equal(s.round, 1);
+  // A deck passed in is used (when legal).
+  const deck = Array(3).fill(CARD_BY_ID.expand).concat(Array(3).fill(CARD_BY_ID.amass), Array(3).fill(CARD_BY_ID.advance), Array(3).fill(CARD_BY_ID.tech), Array(3).fill(CARD_BY_ID.levy));
+  const s2 = solo({ decks: [deck, null] });
+  assert.deepEqual([...s2.players[0].hand, ...s2.players[0].deck].sort((a, b) => a - b), deck.slice().sort((a, b) => a - b));
 });
 
-test('muster: workers mine ore, and aether once there are enough of them', () => {
+test('muster: workers mine; production makes workers and barracks make army, taking turns', () => {
   const s = solo();
-  quiet(s);
-  commit(s, []);
-  runBattle(s);
-  const P = s.players[0];
-  // 6 workers on minerals for a battle, plus the town hall's own trickle.
-  const expect = ECON.startOre + Math.floor(6 * ECON.oreRate * BATTLE / 1000) + ECON.hallIncome * Math.floor(BATTLE / S);
-  assert.ok(Math.abs(P.ore - expect) <= ECON.hallIncome + 2, `${P.ore} vs ${expect}`);
-  assert.equal(P.aether, 0);
-  s.zones[0].workers[0] = 12;
-  quiet(s);
-  commit(s, []);
-  runBattle(s);
-  assert.ok(P.aether > 0, 'aether with 12 workers');
+  const main = mainOf(s, 0);
+  const evs = play(s);
+  // 3 mined, a worker (1) and a melee (2): 6 + 3 - 3.
+  assert.equal(s.players[0].mined, 3);
+  assert.equal(s.players[0].bank, 6);
+  assert.equal(s.hexes[main].p[0].w, 4);
+  assert.deepEqual(s.hexes[main].p[0].army, [1, 0, 0]);
+  assert.equal(s.hexes[main].res, buildMap(0).hexes[main].res - 3);
+  assert.ok(evs.some((e) => e.k === 'worker') && evs.some((e) => e.k === 'made' && e.type === MELEE));
+  // Round robin: which building goes first rotates each round.
+  const order = (es) => es.filter((e) => e.k === 'worker' || e.k === 'made').map((e) => e.k);
+  const first = order(evs);
+  const second = order(play(s));
+  assert.notDeepEqual(first, second);
 });
 
-test('muster: planCheck tracks ore, actions, tech requirements and supply', () => {
+test('muster: resources past what you can hold build stores', () => {
   const s = solo();
-  const P = s.players[0];
-  P.hand = [];
-  P.ore = 1000;
-  const [bar, pikes, wk, multi, wk2] = give(s, 'b_barracks', 'pikes', 'workers', 'multitask', 'workers');
-  let c = planCheck(s, 0, [{ hand: pikes }]);
-  assert.match(c.results[0].reason, /Barracks/);
-  c = planCheck(s, 0, [{ hand: bar }, { hand: wk }, { hand: wk2 }]);
-  assert.deepEqual(c.results.map((r) => r.ok), [true, true, false]);
-  assert.match(c.results[2].reason, /actions/);
-  c = planCheck(s, 0, [{ hand: multi }, { hand: bar }, { hand: wk }, { hand: wk2 }]);
-  assert.ok(c.results.every((r) => r.ok), JSON.stringify(c.results));
-  assert.equal(c.ore, 1000 - 150 - 300);
-  assert.equal(c.ap, 1); // Multitask gives 2
-  // Supply: the field is full.
-  place(s, 0, 'barracks');
-  newSquad(s, 0, 'pikeman', ECON.supply - workerCount(s, 0) - 1, 0);
-  c = planCheck(s, 0, [{ hand: pikes }]);
-  assert.match(c.results[0].reason, /Supply/);
+  s.players[0].bank = bankCap(s, 0);
+  const evs = play(s);
+  assert.equal(s.hexes[mainOf(s, 0)].p[0].st, 1);
+  assert.equal(bankCap(s, 0), ECON.bankBase + ECON.storeHolds);
+  assert.ok(evs.some((e) => e.k === 'build' && e.kind === 'store'));
 });
 
-test('muster: a building card sends a worker who raises it; then units train there and walk to the rally zone', () => {
+test('muster: tech lets barracks make ranged, then cavalry; it costs more the second time', () => {
   const s = solo();
+  s.players[0].bank = 30;
+  play(s, 'tech');
+  assert.equal(s.players[0].tech, 1);
+  s.players[0].bank = 30;
   quiet(s);
-  const P = s.players[0];
-  P.hand = [];
-  const [bar] = give(s, 'b_barracks');
-  commit(s, [{ hand: bar }]);
-  assert.ok(mine(s)[0].ok);
-  assert.equal(P.ore, ECON.startOre - 150);
-  assert.equal(s.zones[0].workers[0], ECON.startWorkers - 1);
-  const site = s.bldgs.find((b) => b.type === 'barracks');
-  assert.ok(site && !site.done && site.slot >= 0);
-  let rounds = 0;
-  while (!hasBuilding(s, 0, 'barracks') && rounds++ < 6) { runBattle(s); quiet(s); commit(s, []); }
-  assert.ok(hasBuilding(s, 0, 'barracks'), 'barracks done');
-  runBattle(s);
-  assert.equal(workerCount(s, 0), ECON.startWorkers, 'the builder went back to mining');
-  // Train: units come out during the battle as a squad.
-  P.hand = []; P.ore = 500;
-  const [pk] = give(s, 'pikes');
+  const [h] = give(s, 'tech');
+  assert.equal(planCheck(s, 0, [{ hand: h }]).results[0].cost, ECON.tech[1]);
+  commit(s, [{ hand: h }]);
+  finishRound(s);
+  assert.equal(s.players[0].tech, 2);
+  for (let i = 0; i < 4; i++) { s.players[0].bank = 30; play(s); }
+  const a = armyByType(s, 0);
+  assert.ok(a[MELEE] > 0 && a[RANGED] > 0 && a[CAV] > 0, String(a));
+  s.players[0].bank = 30;
   quiet(s);
-  commit(s, [{ hand: pk }]);
-  runBattle(s);
-  const q = s.squads.find((x) => x.team === 0 && x.type === 'pikeman');
-  assert.ok(q, 'a pike squad');
-  assert.equal(q.n, 3);
-  assert.equal(q.zone, rallyZone(s, 0));
+  const [h2] = give(s, 'tech');
+  assert.equal(planCheck(s, 0, [{ hand: h2 }]).results[0].reason, 'Tech is at its highest');
 });
 
-test('muster: expanding walks a worker to the nearest free base; workers then mine there', () => {
+test('muster: expand adds production; with the bases full it founds a new base on the nearest free resource hex', () => {
   const s = solo();
+  const main = mainOf(s, 0);
+  s.players[0].bank = 20;
+  play(s, 'expand');
+  assert.equal(s.hexes[main].p[0].prod, 2);
+  s.hexes[main].p[0].prod = 4; s.hexes[main].p[0].bar = 2;
+  s.players[0].bank = 20;
+  const evs = play(s, 'expand');
+  const b = evs.find((e) => e.k === 'base');
+  assert.ok(b, 'a new base');
+  assert.equal(s.hexes[b.hex].base, 0);
+  assert.equal(basesOf(s, 0).length, 2);
+  assert.equal(mapOf(s).dist[main][b.hex], 1);
+  // Amass with no room left anywhere is refused.
+  s.hexes[b.hex].p[0].prod = 6;
   quiet(s);
-  const P = s.players[0];
-  P.hand = []; P.ore = 1000;
-  const [ex] = give(s, 'expand');
-  commit(s, [{ hand: ex }]);
-  assert.ok(mine(s)[0].ok, mine(s)[0].reason);
-  const hall = s.bldgs.find((b) => b.team === 0 && b.zone === 1);
-  assert.ok(hall, 'a town hall at the natural');
-  for (let r = 0; r < 6 && !hall.done; r++) { runBattle(s); quiet(s); commit(s, []); }
-  assert.ok(hall.done);
-  assert.equal(hallsOf(s, 0).length, 2);
-  // Too many workers in the main: the extra ones walk over.
-  s.zones[0].workers[0] = 24;
-  for (let r = 0; r < 2; r++) { runBattle(s); quiet(s); commit(s, []); }
-  runBattle(s);
-  assert.ok(s.zones[1].workers[0] > 0, 'workers moved to the natural');
+  const [h] = give(s, 'amass');
+  assert.equal(planCheck(s, 0, [{ hand: h }]).results[0].reason, 'No room for a barracks');
 });
 
-test('muster: combat — ranged follow the square law, melee the linear law', () => {
-  const loss = (nA, nB, type) => {
+test('muster: combat — each counter kills 2 of the type it beats, then the rest trade evenly', () => {
+  const fightAt = (a, b, mods) => {
     const s = solo();
-    quiet(s); commit(s, []);
-    const a = newSquad(s, 0, type, nA, 3, ORDERS.DEFEND), b = newSquad(s, 1, type, nB, 3, ORDERS.DEFEND);
-    for (let i = 0; i < 400 && a.alive && b.alive; i++) { if (s.phase === P_PLAN) { quiet(s); commit(s, []); } step(s, []); }
-    return { aLeft: a.alive ? a.n : 0, bLeft: b.alive ? b.n : 0 };
+    const z = neutral(s);
+    s.hexes[z].p[0].army = a.slice(); s.hexes[z].p[1].army = b.slice();
+    if (mods) Object.assign(s.players[0], mods);
+    const evs = play(s);
+    return { a: s.hexes[z].p[0].army, b: s.hexes[z].p[1].army, ev: evs.find((e) => e.k === 'fight') };
   };
-  const r = loss(20, 10, 'crossbow');
-  assert.equal(r.bLeft, 0);
-  // Square law: about sqrt(20² − 10²) ≈ 17 survive; linear would leave 10.
-  assert.ok(r.aLeft >= 15, `ranged 20 v 10 leaves ${r.aLeft}`);
-  const m = loss(20, 10, 'pikeman');
-  assert.equal(m.bLeft, 0);
-  // Linear law (frontage-limited): the bigger melee squad loses noticeably more.
-  assert.ok(m.aLeft < r.aLeft && m.aLeft >= 7, `melee 20 v 10 leaves ${m.aLeft}`);
+  // 3 melee ride down 3 cavalry and lose none.
+  let r = fightAt([3, 0, 0], [0, 0, 3]);
+  assert.deepEqual(r.a, [3, 0, 0]); assert.deepEqual(r.b, [0, 0, 0]);
+  // 1 ranged kill 2 melee; the last 2 melee and the ranged trade: each side loses half the other's (rounded up).
+  r = fightAt([0, 1, 0], [4, 0, 0]);
+  assert.deepEqual(r.b, [1, 0, 0]); assert.deepEqual(r.a, [0, 0, 0]);
+  // Even trade: 4 melee against 2.
+  r = fightAt([4, 0, 0], [2, 0, 0]);
+  assert.deepEqual(r.a, [3, 0, 0]); assert.deepEqual(r.b, [0, 0, 0]);
+  assert.deepEqual(r.ev.loss, [[1, 0, 0, 0], [2, 0, 0, 0]]);
 });
 
-test('muster: melee cannot hit fliers; units in an enemy zone fight its buildings and workers', () => {
+test('muster: an army on a hex the enemy holds with no forces razes workers and buildings; taking the main wins', () => {
   const s = solo();
-  quiet(s); commit(s, []);
-  const pikes = newSquad(s, 0, 'pikeman', 6, 3, ORDERS.DEFEND);
-  const wasps = newSquad(s, 1, 'wasps', 4, 3, ORDERS.DEFEND);
-  fight(s, 4);
-  assert.equal(wasps.hp, wasps.unitHp * wasps.n, 'the wasps are untouched');
-  assert.ok(pikes.hp < pikes.unitHp * 6);
-  const s2 = solo();
-  quiet(s2); commit(s2, []);
-  const x = newSquad(s2, 0, 'knight', 8, 6, ORDERS.ATTACK, 6);
-  const hall = hallsOf(s2, 1)[0];
-  const w0 = s2.zones[6].workers[1];
-  for (let i = 0; i < BATTLE - 2; i++) step(s2, []);
-  assert.ok(s2.zones[6].workers[1] < w0 || hall.hp < hall.maxHp, 'damage done');
-  assert.ok(x.fought > 0);
+  const M = mapOf(s), foe = M.mains[1];
+  s.hexes[foe].p[1].army = [0, 0, 0];
+  s.hexes[foe].p[1].gar = 0;
+  s.hexes[foe].p[0].army = [6, 0, 0];
+  const evs = play(s);
+  assert.ok(evs.some((e) => e.k === 'raze' && e.hex === foe));
+  assert.ok(s.over);
+  assert.equal(s.winner, 0);
+  assert.equal(s.why, 'taken');
 });
 
-test('muster: fog of war — scouting reveals the enemy main and leaves intel behind', () => {
+test('muster: a garrison never moves and defends the main', () => {
   const s = solo();
-  quiet(s);
-  const P = s.players[0];
-  P.hand = [];
-  place(s, 1, 'pit', 6);
-  const [sc] = give(s, 'scout');
-  commit(s, [{ hand: sc }]);
-  assert.ok(mine(s)[0].ok);
-  assert.ok(s.squads.find((x) => x.team === 0 && x.order === ORDERS.SCOUT), 'a scout walks');
-  let saw = false;
-  for (let r = 0; r < 6 && !saw; r++) {
-    while (s.phase === P_BATTLE) { step(s, []); if (s.vis[0][6]) saw = true; }
-    quiet(s); commit(s, []);
-  }
-  assert.ok(saw, 'the scout saw the enemy main');
-  const k = s.intel[0][6];
-  assert.ok(k.at > 0 && k.bldgs.some((b) => b.type === 'pit'), 'intel holds the pit');
-  for (let r = 0; r < 3; r++) { runBattle(s); quiet(s); commit(s, []); }
-  if (!s.vis[0][6]) assert.ok(s.intel[0][6].bldgs.some((b) => b.type === 'pit'));
+  s.players[0].bank = 20;
+  play(s, 'fortify');
+  const main = mainOf(s, 0);
+  assert.equal(s.hexes[main].p[0].gar, ECON.fortifyAdds);
+  s.players[0].stance = 'advance';
+  play(s);
+  assert.equal(s.hexes[main].p[0].gar, ECON.fortifyAdds);
+  // Enemy melee walk in: the garrison fights (losses come from the garrison last, but here it is all there is).
+  s.hexes[main].p[0].army = [0, 0, 0];
+  s.hexes[main].p[1].army = [2, 0, 0];
+  s.players[0].stance = 'hold';
+  const evs = play(s);
+  assert.ok(evs.some((e) => e.k === 'fight' && e.hex === main));
+  assert.ok(!s.over || s.winner !== 1);
 });
 
-test('muster: Attack marches the army on the nearest known enemy zone', () => {
+test('muster: stances — advance marches a hex a round toward known enemy, retreat goes home, regroup gathers', () => {
   const s = solo();
-  quiet(s);
-  const P = s.players[0];
-  P.hand = [];
-  const a = newSquad(s, 0, 'knight', 6, 0, ORDERS.DEFEND);
-  const [at] = give(s, 'attack');
-  commit(s, [{ hand: at }]);
-  assert.ok(mine(s)[0].ok);
-  assert.equal(a.order, ORDERS.ATTACK);
-  assert.equal(a.dest, 6, 'the enemy main is the only zone known to hold enemy buildings');
-  step(s, []);
-  assert.ok(a.next >= 0, 'marching');
+  const M = mapOf(s), main = M.mains[0];
+  s.hexes[main].p[0].army = [4, 0, 0];
+  s.players[0].stance = 'advance';
+  const goal = targetOf(s, 0, main);
+  assert.equal(goal, M.mains[1], 'the enemy main is the only enemy it knows of');
+  const evs = play(s);
+  const mv = evs.find((e) => e.k === 'move' && e.team === 0);
+  assert.equal(mv.from, main);
+  assert.equal(M.dist[mv.to][M.mains[1]], M.dist[main][M.mains[1]] - 1);
+  const at = mv.to;
+  s.players[0].stance = 'retreat';
+  assert.equal(targetOf(s, 0, at), main);
+  // Regroup: two stacks meet near their average.
+  s.hexes[at].p[0].army = [0, 0, 0];
+  const far = M.hexes.find((h) => M.dist[main][h.id] === 2).id;
+  s.hexes[main].p[0].army = [3, 0, 0]; s.hexes[far].p[0].army = [3, 0, 0];
+  s.players[0].stance = 'regroup';
+  const mid = regroupHex(s, 0, main);
+  assert.ok(M.dist[main][mid] <= 2 && M.dist[far][mid] <= 2);
+});
+
+test('muster: fog of war — you see near your things; Scout runs to the enemy main and leaves intel behind', () => {
+  const s = solo();
+  const M = mapOf(s), foe = M.mains[1];
+  s.hexes[foe].p[1].w = 5;
+  assert.ok(!s.vis[0][foe]);
+  const evs = play(s, 'scout');
+  const run = evs.find((e) => e.k === 'run');
+  assert.equal(run.path[0], M.mains[0]);
+  assert.equal(run.path[run.path.length - 1], foe);
+  assert.ok(s.intel[0][foe].w >= 5);
+  // After the round the runner is gone: the main is out of sight, and what was seen stays as intel.
+  play(s);
+  assert.ok(!s.vis[0][foe]);
+  assert.ok(s.intel[0][foe].w >= 5);
+  // Burrow hides the Brood army from the other side's eyes.
+  const b = init({ seed: 3, races: [1, 0], map: 0, humans: 1, plan: 0 }, slots1);
+  const z = neutral(b);
+  b.hexes[z].p[0].army = [3, 0, 0];
+  b.hexes[z].p[1].army = [0, 0, 0];
+  assert.deepEqual(snapshot(b, 1, z).army, [3, 0, 0]);
+  b.players[0].burrow = true;
+  assert.deepEqual(snapshot(b, 1, z).army, [0, 0, 0]);
 });
 
 test('muster: a card whose need is gone when it resolves fizzles at no cost', () => {
   const s = solo();
+  s.players[0].bank = 4;
   quiet(s);
-  const P = s.players[0];
-  P.hand = []; P.aether = 100;
-  const xs = newSquad(s, 0, 'crossbow', 3, 3, ORDERS.DEFEND);
-  newSquad(s, 1, 'thornling', 4, 3, ORDERS.DEFEND);
-  const [volley] = give(s, 'volley');
-  assert.ok(planCheck(s, 0, [{ hand: volley }]).results[0].ok);
-  xs.alive = false;
-  s.squads = s.squads.filter((q) => q.alive);
-  commit(s, [{ hand: volley }]);
-  assert.equal(mine(s)[0].ok, false);
-  assert.equal(P.aether, 100);
+  const [a, b] = give(s, 'expand', 'expand');
+  const chk = planCheck(s, 0, [{ hand: a }, { hand: b }]);
+  assert.ok(chk.results[0].ok);
+  assert.equal(chk.results[1].reason, 'Needs 3 resources');
+  // Both committed anyway: the second fizzles and costs nothing.
+  s.players[0].ap = 3;
+  commit(s, [{ hand: a }, { hand: b }]);
+  const plays = s.plays.filter((p) => p.team === 0);
+  assert.deepEqual(plays.map((p) => p.ok), [true, false]);
+  finishRound(s);
+  assert.equal(s.players[0].played, 1);
 });
 
-test('muster: the CPU builds, trains, scouts and the match ends; same seed, same game', () => {
+test('muster: CPU matches end; same seed, same game', () => {
   const run = (seed) => {
-    const s = init({ seed, races: [seed % 3, (seed + 1) % 3], difficulty: 1, humans: 0 }, []);
-    let h = 0, maxBld = 0, maxArmy = 0, scouted = false;
-    while (!s.over && s.tick < 40 * (BATTLE + 2)) {
-      step(s, []);
-      if (s.tick % 97 === 0) h = (h * 31 + hash(s)) >>> 0;
-      if (s.squads.some((q) => q.order === ORDERS.SCOUT)) scouted = true;
-      if (s.phase === P_BATTLE) { maxBld = Math.max(maxBld, buildingsOf(s, 0).length); maxArmy = Math.max(maxArmy, armyCount(s, 0)); }
-    }
-    return { h, over: s.over, maxBld, maxArmy, round: s.round, scouted };
+    const s = init({ seed, races: [-1, -1], map: -1, humans: 0, plan: 0 }, []);
+    let guard = 0;
+    while (!s.over && guard++ < 200000) step(s, []);
+    return s;
   };
-  const a = run(3), b = run(3);
-  assert.deepEqual(a, b);
-  assert.ok(a.over, `round ${a.round}`);
-  assert.ok(a.maxBld >= 3 && a.maxArmy >= 6 && a.scouted, JSON.stringify(a));
+  const a = run(11), b = run(11);
+  assert.ok(a.over);
+  assert.equal(hash(a), hash(b));
+  assert.equal(a.winner, b.winner);
+  assert.ok(workerCount(a, 0) + workerCount(a, 1) > 0);
 });
 
 test('muster: leaving hands the side to the CPU; the planning timer runs out', () => {
-  const s = init({ seed: 5, races: [0, 2], humans: 2, plan: 5 }, [{ slot: 0, id: 'a', name: 'A' }, { slot: 1, id: 'b', name: 'B' }]);
+  const s = init({ seed: 5, races: [0, 2], map: 1, humans: 2, plan: 30 }, [{ slot: 0 }, { slot: 1 }]);
   step(s, [{ slot: 1, data: encode.surrender() }]);
   assert.equal(s.players[1].ctrl, -1);
-  assert.ok(s.players[1].committed);
-  for (let i = 0; i <= 5 * S && s.phase === P_PLAN; i++) step(s, []);
-  assert.equal(s.phase, P_BATTLE);
+  assert.ok(s.players[1].committed, 'the CPU planned for it');
+  let guard = 0;
+  while (s.phase === P_PLAN && guard++ < 2000) step(s, []);
+  assert.ok(guard <= 30 * 20 + 2, 'the planning timer ran out');
+  assert.equal(s.round, 1);
 });

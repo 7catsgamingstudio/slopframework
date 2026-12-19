@@ -1,7 +1,7 @@
 {
   "name": "muster",
   "title": "Muster",
-  "description": "StarCraft-style base building where cards are your orders: build structures, train units through a tech tree, expand, attack. Workers mine and armies fight on their own; every 20 seconds you plan. Three races, 65 cards.",
+  "description": "An economy-and-army game on a small hex map, played with a deck of orders: set your army's stance, expand, amass, tech and scout. Hard-counter fights, fog of war, three races, a deck you build.",
   "players": "1-2",
   "port": 8208,
   "color": "#e0ac3c"

@@ -27,6 +27,8 @@ const (
 	RejoinWindow = 60 * time.Second
 	// Races is the number of playable races (0..Races-1, -1 = random).
 	Races = 3
+	// DeckSize is the most cards a deck message may hold.
+	DeckSize = 15
 )
 
 // New builds the Muster server.
@@ -67,11 +69,13 @@ type match struct {
 	reports  map[int]report
 	reportAt time.Time
 	running  bool
+	decks    map[string][]int // player id -> deck (card indexes; the client checks it and falls back to a ready-made one)
 }
 
 func (m *match) Init(r *game.Room) {
 	r.SetTickRate(TickRate)
 	m.meta.Races = map[string]int{}
+	m.decks = map[string][]int{}
 	m.Lobby = game.NewLobby(game.LobbyConfig{
 		MinPlayers:      1,
 		MinHostStart:    1,
@@ -99,6 +103,20 @@ func (m *match) OnMessage(r *game.Room, p *game.Player, event string, data json.
 			m.meta.Races[p.ID] = a.Race
 			r.Publish()
 		}
+	case "deck":
+		if r.Phase != game.PhaseLobby || p.Spectator {
+			return
+		}
+		var a struct{ Deck []int }
+		if json.Unmarshal(data, &a) != nil || len(a.Deck) > DeckSize {
+			return
+		}
+		for _, c := range a.Deck {
+			if c < 0 || c > 255 {
+				return
+			}
+		}
+		m.decks[p.ID] = a.Deck
 	case "result":
 		slot := r.LockstepSlot(p)
 		if !m.running || slot < 0 {
@@ -175,11 +193,13 @@ func (m *match) start(r *game.Room) {
 		return
 	}
 	races := []int{-1, -1}
+	decks := [][]int{nil, nil}
 	m.names, m.ids = nil, nil
 	for i, p := range ps {
 		if rc, ok := m.meta.Races[p.ID]; ok {
 			races[i] = rc
 		}
+		decks[i] = m.decks[p.ID]
 		m.names = append(m.names, p.Name)
 		m.ids = append(m.ids, p.ID)
 	}
@@ -193,7 +213,7 @@ func (m *match) start(r *game.Room) {
 		HashEvery:    HashEvery,
 		RejoinWindow: RejoinWindow,
 		// Slot k commands side k; a side without a player is the CPU's.
-		Params: map[string]any{"seed": rand.Uint32(), "races": races, "difficulty": 1, "humans": len(ps), "plan": PlanSeconds},
+		Params: map[string]any{"seed": rand.Uint32(), "races": races, "decks": decks, "map": -1, "difficulty": 1, "humans": len(ps), "plan": PlanSeconds},
 	})
 }
 

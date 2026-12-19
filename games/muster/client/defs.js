@@ -1,144 +1,117 @@
-// Muster data: timing, the map (bases, minerals, terrain) and its zones, the
-// economy, the three races' units and buildings (with their tech tree). Plain
-// data shared by the logic layer (sim.js), the CPU commander (ai.js) and the
-// display layer. The logic works in zones and squads; tile positions are only
-// for drawing. Positions are in milli-tiles (T per tile), times in sim ticks
-// (S per second), costs in ore and aether.
+// Muster data. The logic layer (sim.js) plays a numeric war on a small hex
+// map: each hex holds, per side, counts of workers, buildings (stores,
+// production, barracks) and army (melee, ranged, cavalry, plus a garrison
+// that never moves). One tick resolves each round, after both commanders have
+// played their cards. The display layer (display.js) draws figures, buildings
+// and fog from those numbers; the unit and building catalogue further down is
+// the art for that (each race's look of the same three core units).
 
-export const T = 1000;               // milli-tiles per tile
-export const S = 20;                 // sim ticks per second
+export const T = 1000;               // milli-units per world unit (display positions)
+export const S = 20;                 // lockstep ticks per second
 export const TICK_RATE = S;
 export const TICKS_PER_TURN = 2;     // lockstep: a turn every 2 ticks (server TurnEvery)
-export const W = 40, H = 28;         // map size in tiles
 
 const sec = (x) => Math.round(x * S);
 const tiles = (x) => Math.round(x * T);
 
 // --- the round -----------------------------------------------------------------------------------------
-// The war runs on its own for BATTLE ticks (workers mine, buildings rise and
-// train, squads march and fight), then everything freezes and both commanders
-// give their orders by playing cards (up to PLAN, or until both are ready).
-export const BATTLE = sec(10);
+// Both commanders plan (up to PLAN, or until both are ready), then the round
+// resolves in one logic tick, which the display plays out over RESOLVE.
 export const PLAN = sec(30);
-export const MAX_ROUNDS = 30;        // then the side with more left standing wins (see sim score)
-export const COMBAT_EVERY = 10;      // ticks between combat exchanges (20 a battle)
+export const RESOLVE = sec(4);
+export const MAX_ROUNDS = 40;        // then the side with more left standing wins (see sim score)
 
+/** The economy and the war, in whole resources and units. */
 export const ECON = Object.freeze({
-  startOre: 250, startAether: 0, startWorkers: 6,
-  actions: 2,         // orders (card plays) per planning phase; free cards take none
-  hand: 5,            // a fresh hand each round
-  draftChoices: 3,    // pick one each round; it joins your discard pile
-  supply: 80,         // most units (workers included) a side may field
-  // Mining, in milli-ore per worker per tick: 3 ore/s on minerals, 2.4 aether/s on a geyser.
-  oreRate: 150, aetherRate: 120,
-  hallIncome: 2,      // ore/s every finished town hall brings in on its own (a side is never stuck at 0)
-  perNode: 2,         // workers per mineral node before it is saturated
-  perGeyser: 3,
-  geyserAfter: 8,     // workers start on aether once a side has this many
-  nodeOre: 1500, geyserAether: 2500,
-  workerHp: 40,
+  startBank: 6, startWorkers: 3,
+  actions: 2,          // card plays a round; free cards take none
+  hand: 5,             // a fresh hand each round
+  deckSize: 15, maxCopies: 3,
+  bankBase: 10,        // resources you can hold with no stores; each store holds 5 more
+  storeHolds: 5,
+  // Costs.
+  worker: 1, store: 1, production: 3, barracks: 5, unit: 2, tech: [6, 10], fortify: 4,
+  buildSlots: 6,       // production buildings and barracks on one base hex
+  fortifyAdds: 3,      // garrison units per Fortify
+  counterKills: 2,     // each unit kills this many of the type it beats before the rest trade
+  tradeHalf: true,     // in the trade each side loses half the other's remaining units (rounded up)
+  razeWorkers: 1,      // workers an unopposed army unit kills a round
+  razeBuilding: 2,     // army units it takes to wreck a building a round
 });
 
-// --- terrain -------------------------------------------------------------------------------------------
-export const GRASS = 0, FOREST = 1, ROCK = 2, WATER = 3, ROAD = 4;
-export const TERRAIN = [
-  { name: 'Grass', cost: 10 },
-  { name: 'Forest', cost: 20 },        // ground units move at half speed
-  { name: 'Cliff', cost: 0 },          // blocked to ground units
-  { name: 'Water', cost: 0 },          // blocked to ground units; fliers cross
-  { name: 'Ramp', cost: 10 },
-];
-export const walkable = (t) => t === GRASS || t === FOREST || t === ROAD;
+// --- the core units: the same three for every race --------------------------------------------------------
+// Melee beats cavalry (spears), cavalry beats ranged (riders), ranged beats melee (arrows).
+export const TYPES = ['melee', 'ranged', 'cav'];
+export const MELEE = 0, RANGED = 1, CAV = 2;
+export const TYPE_NAMES = ['Melee', 'Ranged', 'Cavalry'];
+/** BEATS[t]: the type t kills first. */
+export const BEATS = [CAV, MELEE, RANGED];
+/** Tech level a barracks needs to make each type. */
+export const TYPE_TECH = [0, 1, 2];
+export const STANCES = ['hold', 'advance', 'retreat', 'harass', 'regroup'];
+export const STANCE_NAMES = { hold: 'Holding', advance: 'Advancing', retreat: 'Retreating', harass: 'Harassing', regroup: 'Regrouping' };
 
-/** Point-symmetric mirror (the map is the same for both sides, rotated 180°). */
-export const mirrorTile = (x, y) => [W - 1 - x, H - 1 - y];
-export const mirror = (x, y) => [W * T - x, H * T - y];
-
-// Bases on the near half (mirrored for the far half); the centre base mirrors onto itself.
-// hall: where a town hall stands (milli-tiles); ore: mineral nodes; gas: aether geysers.
-const P = (x, y) => [tiles(x), tiles(y)];
-const NEAR_BASES = [
-  { name: 'main', hall: P(6, 6), ore: [P(2, 3.2), P(2, 5.2), P(2, 7.2), P(3.4, 1.8), P(5.4, 1.6), P(7.4, 1.8)], gas: [P(10, 2.6)] },
-  { name: 'natural', hall: P(6, 18), ore: [P(1.8, 15.6), P(1.8, 17.6), P(1.8, 19.6), P(2.8, 21.6), P(4.8, 22.4)], gas: [P(2.2, 13.6)] },
-  { name: 'third', hall: P(17, 23.6), ore: [P(13.2, 26.4), P(15.2, 26.6), P(17.2, 26.6), P(19.2, 26.6), P(21.2, 26.2)], gas: [P(11.6, 24.6)] },
-];
-const CENTER_BASE = { name: 'centre', hall: P(20, 14), ore: [P(17.6, 11.2), P(19.4, 10.6), P(22.4, 16.8), P(20.6, 17.4)], gas: [] };
-
-let MAP = null;
-/** The battlefield (built once; a pure function of nothing). */
-export function buildMap() {
-  if (MAP) return MAP;
-  const t = new Uint8Array(W * H);
-  const set = (x, y, v) => {
-    if (x < 0 || y < 0 || x >= W || y >= H) return;
-    t[y * W + x] = v;
-    const [mx, my] = mirrorTile(x, y);
-    t[my * W + mx] = v;
-  };
-  // The main sits on a plateau walled by cliffs, with a ramp down to the natural.
-  for (let i = 0; i <= 12; i++) { set(12, i, ROCK); set(i, 12, ROCK); }
-  for (const x of [4, 5, 6, 7]) set(x, 12, ROAD);
-  // Cliffs and woods across the middle; ponds.
-  const rocks = [[17, 8], [17, 9], [18, 9], [13, 16], [14, 16], [14, 17], [9, 25], [26, 13], [27, 13], [27, 14]];
-  for (const [x, y] of rocks) set(x, y, ROCK);
-  const woods = [[15, 3], [15, 4], [16, 4], [14, 7], [15, 7], [9, 20], [10, 20], [10, 21], [21, 21], [22, 21], [22, 20], [8, 14], [9, 14],
-    [25, 8], [26, 8], [26, 9], [30, 17], [31, 17], [3, 25], [4, 25], [4, 26], [11, 9], [12, 14]];
-  for (const [x, y] of woods) set(x, y, FOREST);
-  for (const [x, y] of [[13, 10], [14, 10], [13, 11], [14, 11], [15, 11]]) set(x, y, WATER);
-  const bases = [];
-  for (const b of NEAR_BASES) bases.push({ ...b, side: 0 });
-  bases.push({ ...CENTER_BASE, side: -1 });
-  for (const b of [...NEAR_BASES].reverse()) {
-    bases.push({ name: b.name, side: 1, hall: mirror(...b.hall), ore: b.ore.map((p) => mirror(...p)), gas: b.gas.map((p) => mirror(...p)) });
+// --- maps ------------------------------------------------------------------------------------------------
+// Hexes in axial coordinates (q, r), pointy-top. Every map is point-symmetric:
+// hex (q, r) mirrors onto (-q, -r), and side 1 starts on the mirror of side
+// 0's main. kind: main (a starting base), res (resources to found a base on),
+// plain, forest (looks only). res: resources in the hex; slots: workers that
+// can mine it at once.
+const H = (q, r, kind, res = 0, slots = 0) => ({ q, r, kind, res, slots });
+const KIND = { main: [140, 6], res: [70, 4], rich: [90, 5] };
+const side0 = (list) => {
+  const out = [];
+  for (const h of list) {
+    const [res, slots] = KIND[h.kind] || [0, 0];
+    out.push({ ...h, res, slots });
+    if (h.q || h.r) out.push({ ...h, q: -h.q, r: -h.r, res, slots });
   }
-  bases.forEach((b, i) => { b.idx = i; });
-  MAP = { t, bases, mains: [0, bases.length - 1] };
-  return MAP;
-}
-
-// --- zones ----------------------------------------------------------------------------------------------
-// The logic plays on a graph of zones, one per base. A squad is in exactly one
-// zone at a time; marching along a road takes `cost` × BATTLE / move ticks
-// (move: zones a round), and it arrives all at once. Everything on both sides
-// in a zone fights. Long roads (cost 2) skirt the centre.
-// Zone i is base i of buildMap(); team 0's main is 0, team 1's main is 6.
-export const ZONE_SLOTS = { main: 8, natural: 4, third: 4, centre: 3 };
-export const ROADS = [[0, 1, 1], [1, 2, 1], [1, 3, 1], [2, 3, 1], [3, 4, 1], [3, 5, 1], [4, 5, 1], [5, 6, 1], [2, 5, 2], [1, 4, 2]];
-export const ZONE_COUNT = 7;
-export const mirrorZone = (z) => ZONE_COUNT - 1 - z;
-/** Neighbours of each zone: [[zone, cost]…]. */
-export const NEIGHBOURS = (() => {
-  const n = Array.from({ length: ZONE_COUNT }, () => []);
-  for (const [a, b, c] of ROADS) { n[a].push([b, c]); n[b].push([a, c]); }
-  for (const l of n) l.sort((x, y) => x[0] - y[0]);
-  return n;
-})();
-/** Road cost between every pair of zones (Floyd–Warshall) and the next hop on a cheapest route (ties: lowest zone). */
-export const ZDIST = [], ZNEXT = [];
-(() => {
-  const N = ZONE_COUNT, INF = 1e9;
-  for (let i = 0; i < N; i++) { ZDIST.push(Array(N).fill(INF)); ZNEXT.push(Array(N).fill(-1)); ZDIST[i][i] = 0; ZNEXT[i][i] = i; }
-  for (const [a, b, c] of ROADS) { ZDIST[a][b] = ZDIST[b][a] = c; }
-  for (let k = 0; k < N; k++) for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (ZDIST[i][k] + ZDIST[k][j] < ZDIST[i][j]) ZDIST[i][j] = ZDIST[i][k] + ZDIST[k][j];
-  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-    if (i === j) continue;
-    for (const [n, c] of NEIGHBOURS[i]) if (c + ZDIST[n][j] === ZDIST[i][j]) { ZNEXT[i][j] = n; break; }
-  }
-})();
-/** The zone kind for a base. */
-export const zoneKind = (z) => buildMap().bases[z].name;
-export const zoneSlots = (z) => ZONE_SLOTS[zoneKind(z)];
-
-// --- tags and units ------------------------------------------------------------------------------------
-// Tags are capabilities. A tactic that needs a capability (say two ranged
-// units) can only be played while you field units with that tag.
-export const TAG_NAMES = {
-  infantry: 'infantry', ranged: 'ranged', mounted: 'mounted', armored: 'armored', siege: 'siege',
-  healer: 'healer', caster: 'caster', flying: 'flying', stealth: 'stealth', beast: 'beast', swarm: 'swarm',
-  construct: 'construct', spirit: 'spirit', worker: 'worker',
+  return out;
 };
+export const MAPS = [
+  {
+    name: 'Twin Fords', blurb: '13 hexes around a rich centre; mains four steps apart.',
+    hexes: side0([H(0, 0, 'rich'), H(-2, 2, 'main'), H(-1, 1, 'res'), H(-1, 2, 'res'), H(-2, 1, 'plain'), H(-1, 0, 'plain'), H(0, 1, 'forest')]),
+  },
+  {
+    name: 'Long Road', blurb: '12 hexes in a long band with two crossings; mains six steps apart.',
+    hexes: side0([H(-3, 2, 'main'), H(-2, 2, 'res'), H(-2, 1, 'plain'), H(-1, 1, 'res'), H(-1, 0, 'forest'), H(0, 1, 'plain')]),
+  },
+];
+const AX = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, -1], [-1, 1]];
+/** Built map: hexes with ids, neighbours, BFS distances, next hops, mains. */
+const BUILT = new Map();
+export function buildMap(m = 0) {
+  if (BUILT.has(m)) return BUILT.get(m);
+  const src = MAPS[m] || MAPS[0];
+  const hexes = src.hexes.map((h, id) => ({ ...h, id }));
+  const at = new Map(hexes.map((h) => [`${h.q},${h.r}`, h.id]));
+  for (const h of hexes) h.nb = AX.map(([dq, dr]) => at.get(`${h.q + dq},${h.r + dr}`)).filter((x) => x != null).sort((a, b) => a - b);
+  const N = hexes.length, dist = [], next = [];
+  for (let i = 0; i < N; i++) {
+    const d = Array(N).fill(1e9), q = [i];
+    d[i] = 0;
+    for (let k = 0; k < q.length; k++) for (const n of hexes[q[k]].nb) if (d[n] > d[q[k]] + 1) { d[n] = d[q[k]] + 1; q.push(n); }
+    dist.push(d);
+  }
+  // next[i][j]: the neighbour of i on a shortest way to j (lowest id on ties).
+  for (let i = 0; i < N; i++) next.push(dist[i].map((dj, j) => (i === j ? i : hexes[i].nb.find((n) => dist[n][j] === dj - 1) ?? i)));
+  const m0 = hexes.find((h) => h.kind === 'main' && (h.q < 0 || (h.q === 0 && h.r > 0)));
+  const m1 = hexes.find((h) => h.kind === 'main' && h.q === -m0.q && h.r === -m0.r);
+  const mirror = hexes.map((h) => at.get(`${-h.q},${-h.r}`));
+  const out = { index: m, name: src.name, hexes, dist, next, mains: [m0.id, m1.id], mirror };
+  BUILT.set(m, out);
+  return out;
+}
+/** A hex's centre in world units (milli). */
+export const HEX = tiles(4.2);
+export function hexCentre(h) { return [Math.round(HEX * Math.sqrt(3) * (h.q + h.r / 2)), Math.round(HEX * 1.5 * h.r)]; }
 
-export const MELEE = tiles(0.75);
+// --- art catalogue ------------------------------------------------------------------------------------------
+// The painted units and buildings of the earlier, unit-level version of the
+// game. The hex game uses one look per race for each core unit, worker and
+// building kind (RACE_ART); the stats below only size and paint the sprites.
+const MELEE_R = tiles(0.75);
 
 /**
  * Unit stats: hp, atk (damage per hit), armor (taken off every hit, min a
@@ -154,7 +127,7 @@ export const MELEE = tiles(0.75);
  */
 let unitIdx = 0;
 const U = (o) => Object.freeze({
-  idx: unitIdx++, armor: 0, range: MELEE, cd: 20, spd: 1, move: 2, sight: 6, r: 300, splash: 0, heal: 0, vs: {}, thorns: 0, groundOnly: false, aether: 0, ...o,
+  idx: unitIdx++, armor: 0, range: MELEE_R, cd: 20, spd: 1, move: 2, sight: 6, r: 300, splash: 0, heal: 0, vs: {}, thorns: 0, groundOnly: false, aether: 0, ...o,
   speed: Math.round((o.spd ?? 1) * T / S), trainTicks: sec(o.time / 2),
 });
 export const isRanged = (u) => u.range > tiles(1.5);
@@ -241,22 +214,19 @@ export const STATUS = Object.freeze({
   veil: { name: 'Veiled', color: '#b0b0d0' },     // cannot be hit
 });
 
-// Squad orders.
-//  DEFEND: stay (new squads defend where they are trained).
-//  ATTACK: march to the target zone, stopping to fight in any zone on the way
-//          that holds enemy units, workers or buildings; when the target is
-//          clear, on to the next zone you know holds enemy buildings.
-//  RETREAT: march home without stopping, then defend.
-//  RAID: like attack, but goes for workers first and heads home when they are gone.
-//  SCOUT: walk a route without fighting, seeing every zone on the way.
-//  WATCH: stand hidden in a zone and see it every tick.
-export const ORDERS = Object.freeze({ DEFEND: 0, ATTACK: 1, RETREAT: 2, RAID: 3, SCOUT: 4, WATCH: 5 });
-export const ORDER_NAMES = ['Defending', 'Attacking', 'Falling back', 'Raiding', 'Scouting', 'Watching'];
+
+/** Each race's look: sprites for the core units, workers and building kinds. */
+export const RACE_ART = [
+  { units: ['pikeman', 'crossbow', 'knight'], worker: 'peasant', garrison: 'pikeman', base: 'townhall', production: 'chapel', barracks: 'barracks', store: 'stable', tower: 'watchtower' },
+  { units: ['thornling', 'spitter', 'stalker'], worker: 'drone', garrison: 'thornling', base: 'hive', production: 'grove', barracks: 'pit', store: 'den', tower: 'spire' },
+  { units: ['husk', 'sentinel', 'shade'], worker: 'acolyte', garrison: 'husk', base: 'sanctum', production: 'athenaeum', barracks: 'forge', store: 'lantern', tower: 'obelisk' },
+];
+export const KIND_NAMES = { base: 'Town hall', production: 'Production', barracks: 'Barracks', store: 'Stores' };
 
 export const RACES = [
-  { name: 'Ironbound Legion', short: 'Legion', color: '#d8b25a', hall: 'townhall', worker: 'peasant', blurb: 'Drilled infantry, heavy horse, siege engines and gryphon riders. Upgrades that last all match.' },
-  { name: 'Verdant Brood', short: 'Brood', color: '#7bd36a', hall: 'hive', worker: 'drone', blurb: 'Cheap, fast swarms, burrowing stalkers and huge bramblehulks. Floods the field.' },
-  { name: 'Hollow Court', short: 'Court', color: '#a98cff', hall: 'sanctum', worker: 'acolyte', blurb: 'Slow stone constructs, lantern wisps and shades. Expensive, powerful, full of card tricks.' },
+  { name: 'Ironbound Legion', short: 'Legion', color: '#d8b25a', hall: 'townhall', worker: 'peasant', blurb: 'Pikemen, crossbows and knights. Levies on demand and stone bastions.' },
+  { name: 'Verdant Brood', short: 'Brood', color: '#7bd36a', hall: 'hive', worker: 'drone', blurb: 'Thornlings, spitters and stalkers. Floods the field and hides its army.' },
+  { name: 'Hollow Court', short: 'Court', color: '#a98cff', hall: 'sanctum', worker: 'acolyte', blurb: 'Husks, sentinels and shades. Sees everything and echoes its orders.' },
 ];
 export const TEAM_COLORS = ['#4aa3ff', '#ff5a5a'];
 export const TEAM_NAMES = ['Blue', 'Red'];
@@ -265,5 +235,5 @@ export const TEAM_NAMES = ['Blue', 'Red'];
 export const DIFFICULTY = [
   { name: 'Recruit', mine: 100, smart: false },
   { name: 'Captain', mine: 100, smart: true },
-  { name: 'Warlord', mine: 125, smart: true },
+  { name: 'Warlord', mine: 134, smart: true },
 ];

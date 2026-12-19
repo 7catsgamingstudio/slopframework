@@ -635,91 +635,82 @@ cards from the luckiest seat. Bots pause 0.35–0.75 s between cards.
 
 ## Muster
 
-Base building with a deck of orders, on lockstep (`games/muster`; JS sim in
-`client/sim.js`, data in `defs.js` and `cards.js`, CPU in `ai.js`).
+An economy-and-army game played with a deck of orders, on lockstep
+(`games/muster`; JS sim in `client/sim.js`, data in `defs.js` and `cards.js`,
+CPU in `ai.js`, the display layer in `display.js`, drawing in `render.js`).
 
-**Round.** A planning phase (the field is frozen; 30 s online, no limit in
-solo, or until both sides are ready), then a 20 s battle. Destroy every enemy
-building to win; after 30 rounds the side with more value left (units,
-buildings by health, banked resources) wins. Each commander sends one
-`COMMIT` per planning phase: the ordered plays (hand index, optional map
-point) and a draft pick. Plans resolve alternately, one card per side, and
-the side that goes first swaps every round. A play is checked when it
-resolves; if it fails (the enemy's earlier play killed what it needed, or
-built on the chosen site) it fizzles with nothing spent. `planCheck` runs the
-same checks for the client's preview and the CPU, tracking the ore, aether,
-actions, builders and sites that earlier plays in the plan use.
+**Two layers.** The logic layer is numbers only: per hex and per side, the
+workers, production buildings, barracks, stores, army by type (melee, ranged,
+cavalry) and garrison; per side the bank, tech level, stance and deck. It is
+deterministic integer math with a seeded RNG, stepped by the lockstep
+framework. The display layer (client only) deduces a consistent picture from
+those numbers: where the hall, buildings and stores of a hex stand, one
+figure per unit (capped; badges give the real counts), each type in its
+place (melee in front, ranged behind, cavalry on the flank, facing the enemy
+on a contested hex), workers walking between hall and crystals, figures
+walking the roads when a stack moves, and falling when the logic says they
+died. Nothing in the display feeds back into the sim.
 
-**Map and economy.** A 40×28 map, point-symmetric: each side has a main on a
-cliff plateau with a ramp, a natural and a third, plus a shared centre base.
-Each base is a town-hall site with mineral nodes and (except the centre) an
-aether geyser. Sides start with a town hall, 6 workers and 250 ore. Workers
-are automatic: an idle worker takes the least busy mineral node (2 per node
-before it counts as saturated) at a base with a finished town hall, or a
-geyser (up to 3) once the side has 8 workers; it mines for 1.6 s, carries 5
-ore or 4 aether to the nearest finished town hall, and repeats. Workers do
-not block each other. Supply cap 80 units.
+**Map.** A dozen or so hexes per map, mirror-symmetric through the centre
+(`MAPS` in `defs.js`; `buildMap` gives neighbours, distances and next hops).
+Kinds: main (140 resources, 6 worker slots), resource (70, 4), rich (90, 5),
+plain and forest (none). Each side starts with a base on its main: a
+production building, a barracks, 3 workers and 6 resources.
 
-**Cards are orders.** Costs are paid when a card resolves; actions limit how
-many a round (3; free cards such as Multitask, Council, Echo take none, and
-Multitask/Hive Mind add more). A fresh hand of 6 each round (the rest goes to
-the discard pile); a draft pick of 3 choices joins the deck. Effects:
-`build` (target a site: open ground within 9 tiles of your buildings, clear of
-others and of town-hall sites; the nearest free worker walks there and
-raises it, its health rising with progress), `expand` (a free base: a town
-hall), `train` (queue units at the building type that trains them, spread
-over the least busy; one at a time per building, during battles), `workers`,
-`research` (permanent bonuses for current and future units), `order`
-(Attack towards a point then the nearest enemy building, or Defend),
-`status`, `hex`, `strike`, `heal`, `draw`, `actions`, `echo`, `draftMore`,
-`sacrifice`. Requirements: `{bldg}` (a finished building — the tech tree),
-`{tag, n}` (units with a capability on the field), `{units}`. Card costs
-come from what they build or train. 20 per race + 5 generic; starter decks
-of 12.
+**Round.** A planning phase (30 s online, no limit in solo, or until both are
+ready) then a 4 s resolve phase that the display animates. The whole logic
+tick runs at the start of the resolve phase: cards (alternately, one per
+side; the side that goes first swaps each round) → movement → combat →
+win check → economy → production → vision. A card is checked when it
+resolves; one no longer possible fizzles at no cost (`planCheck` runs the same
+checks for the client preview and the CPU). Each commander sends one
+`COMMIT`: the ordered hand indexes.
 
-**Tech.** Each race has a hall (trains workers, drop-off, a weak turret), a
-first production building, two tier-2 and two tier-3 buildings with
-prerequisites (e.g. Legion: Barracks → Stable, Chapel; Stable → Siege
-Workshop; Stable + Chapel → Gryphon Aerie) and a defensive tower. Each army
-unit is trained at exactly one building.
+**Economy.** Each worker on a base hex mines 1 a round (up to the hex's slots,
+until it runs dry). Production is round robin over a side's buildings (the
+start of the list rotates each round): a production building makes a worker
+(1) if its hex has a free slot; a barracks makes an army unit (2), taking
+turns over the types its tech allows (ranged at tech 1, cavalry at 2). The
+bank holds 10, plus 5 per store; past that, a store (1) is built
+automatically.
 
-**Units** have tags (capabilities: infantry, ranged, mounted, armored, siege,
-healer, caster, flying, stealth, beast, swarm, construct, spirit, worker) and
-fixed rules, run every tick in id order: stunned units do nothing; healers
-heal the most wounded ally in range; a unit keeps its target while it is
-alive, visible and within sight + 2 tiles, switches to the nearest enemy in
-reach when its target is out of reach, else picks the nearest visible enemy
-within sight — units before buildings, ties by id; defenders also answer
-enemies within 6 tiles of their buildings; in range it attacks on its
-cooldown, otherwise it walks there; with no target it follows the army order
-(Defend: gather in front of the town hall nearest the centre; Attack: the
-point, then the nearest enemy building). Melee ground units cannot hit
-fliers; stealthed and veiled units cannot be targeted. Damage = max(1,
-attack × modifiers − armour); shields absorb first. Ground pathing: straight
-when the line is clear, else a cached 8-neighbour Dijkstra field per goal
-tile (forest costs double). Overlaps push apart deterministically; buildings
-and resources do not move.
+**Cards.** Stances set what the whole army does every round until replaced:
+Advance (the nearest hex where you know enemy army stands, else enemy
+buildings), Retreat (home), Harass (the nearest known enemy workers, then
+buildings), Regroup (the hex nearest the army's average position). Economy
+cards are one-off and stack: Expand (+1 production building on a base with
+room — 6 building slots a hex — else a new base on the nearest free resource
+hex), Amass (+1 barracks), Fortify (garrison units in the main: they never
+move), Tech (6, then 10). Scouting: Scout (a runner reveals every hex on the
+way to the enemy main until it meets army), Watchers (a hidden lookout on
+the unseen hex nearest the enemy, lost when enemy army walks in). Tactics for
+this round's fights (Volley, Charge, Shield Wall) need the right units on
+the field. Multitask gives actions. Two race cards each (Levy and Bastion;
+Swarm and Burrow; Foresight and Echo). 2 actions a round; free cards take
+none. Hand of 5 drawn each round from a 15-card deck built before the match
+(at most 3 copies; ready-made decks per race).
 
-**CPU.** A build-order heuristic over the hand: workers until about 14 per
-hall, the first production building, tech after a few rounds, expansions
-when rich, units when affordable, an attack when clearly stronger (or late),
-tactics on clumps; drafts favour cards whose buildings it owns. It runs in
-the sim on the shared RNG, so it decides the same on every client.
+**Movement and combat.** Every stack moves one hex a round toward its
+stance's goal; two stacks swapping hexes on the same road meet and the bigger
+goes on. Where both sides have forces on a hex they fight once a round:
+hard counters first, simultaneously (melee beats cavalry, cavalry beats
+ranged, ranged beats melee; each unit kills 2 of the type it beats, 3 with
+Charge), then the rest trade — each side loses half the other's remaining
+count, rounded up, from its biggest type first and its garrison last. A side
+with no forces left on a hex where the other has army is razed: workers,
+then buildings, then the base itself. A side whose main holds enemy army
+and nothing of its own, or that has no bases left, loses. After 40 rounds
+the side with more value on the field wins.
 
-**Determinism.** Integer milli-tiles, `Math.trunc`, `Math.sqrt` on integers
-only, a seeded RNG in the state (also used by the CPU's choices and the
-draft); the server never runs the sim. A player who leaves is replaced by the
-CPU (the server injects a surrender).
+**Fog of war.** A side sees hexes where it has anything, and their
+neighbours; elsewhere it keeps intel — what it last saw there, and when. The
+CPU plans from the same view a human has. Burrow hides an army from the
+enemy's eyes for a round; Foresight reveals the whole map.
 
-**Client.** An isometric view drawn with Batch2D: the ground in tile space
-under an affine iso transform (tiles become diamonds, radii ellipses), sprites
-painted with Canvas2D at start-up into one atlas (every unit and building in
-both team colours, minerals, geysers, scenery) and drawn upright, sorted by
-depth; construction sites fade in with a progress bar, production shows a
-queue bar. The planning UI shows ore, aether, supply and actions, the hand
-with live "why not" reasons, the plan queue with costs, the draft, map
-targeting (a footprint ring for buildings, free bases for Expand, the effect
-radius for tactics), building tooltips (queue, what it unlocks) and the deck.
+**Server.** A duel room with the lobby helper: a race message, a deck message
+(up to 15 card indexes; the sim falls back to the race's ready-made deck when
+it is not legal), ready-up (alone means vs the CPU), and both clients' result
+reports, compared.
 
 ## Phase 2+ (not in the first slice)
 WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running
