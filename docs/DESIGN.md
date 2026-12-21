@@ -642,6 +642,16 @@ CPU in `ai.js`, the polygonal world in `world.js`, the display layer in
 `display.js`, models in `models.js`, drawing in `render.js`, the table and
 menus in `main.js`).
 
+**The fiction.** Three races fight over flux on a mining world cracked open to
+its magma: the Meridian Combine (a cartel in hard-suits), the Mycel Bloom (an
+engineered fungus that walks) and the Lattice (machine minds in ceramic
+shells). The sim keeps plain names for its counts; on screen they are assault,
+gunners and striders (melee, ranged, cavalry), turrets (garrison), harvesters
+(workers), hubs (bases), fabricators (production buildings), foundries
+(barracks), silos (stores) and flux (resources). Card ids are plain too, and
+the names on the cards can differ (`volley` is Barrage, `levy` Drop Pods). The
+rest of this section uses the sim's names.
+
 **Two layers.** The logic layer is numbers only: per region and per side, the
 workers, production buildings, barracks, stores, army by type (melee, ranged,
 cavalry) and garrison; per side the bank, tech level, stance and deck. It is
@@ -658,23 +668,31 @@ display feeds back into the sim.
 
 **The world** (`world.js`, display only, seeded by the map). Region centres
 are the lattice points jittered (mirrored for symmetry); the regions are their
-Voronoi cells, with two rings of off-map cells that drop to cliffs and water.
+Voronoi cells, with two rings of off-map cells that drop over cliffs to the magma.
 The ground is a Delaunay triangulation (`delaunay` in the library) of points
 sampled over the map, along every region border and around obstacles (hall
 and building pads, crystals, trees, boulders); each triangle knows its region
 and kind (ground, road, pad, obstacle, off-map). The walkable triangles form a
 `NavMesh` (library: A* over triangles, funnel, line-of-sight smoothing) that
 every figure walks. Heights come from a little noise per region kind, with the
-pads flattened. `render.js` draws it with `Renderer3D` and shadows: the ground
+pads flattened. The drawn ground splits each triangle in four at its edge
+middles, nudged up or down off the roads (`edgeY`; `heightAt` follows the split
+surface, the navmesh stays coarse). `render.js` draws it with `Renderer3D` and shadows: the ground
 mesh flat-shaded and coloured by kind (region borders darker), its vertex
 colours redrawn for the viewer's fog (dim out of sight, dark where never seen,
-tinted where a side has a base); units, mounts, buildings, crystals and
+lit in a side's colour round its base). The atmosphere is cheap: a dim cold key
+light, a warm bounce from below, distance fog that starts where the camera's
+framing ends, and light pools baked into the ground's colours from beacons
+along the roads, flux and the magma; units, mounts, buildings, crystals and
 scenery are low-poly rig models (`models.js`, on the library `Model` /
-`Humanoid` / `PartBatch`), one look per race. Card art is the same models,
+`Humanoid` / `PartBatch`, with its `detail` option: chamfered boxes, rounder
+balls, bevelled cylinders, about 3× the triangles), one look per race. Card art is the same models,
 rendered once into a texture (`Portraits`). The camera is a perspective view
 framed on the regions where you have something (and the fights you see), eased
 there at the start of each phase; drag, WASD and the wheel move it, C frames it
-again.
+again. A drag holds the ground point under the pointer. The view is turned so
+your side is at the bottom, so panning and its limits (`View.pan`, `drag`,
+`clamp`) work along the screen's axes, never the world's.
 
 **The round on screen.** The logic resolves a round in one tick, and records a
 timeline (`s.show`): the cards (1 s), the march (2.5 s, 3.5 s with a forced

@@ -1,5 +1,5 @@
 // Low-poly rigged models: a model is a small rig of bones with flat-shaded
-// primitive parts (box, ball, cone, cylinder, pyramid, frustum, ring)
+// primitive parts (box, ball, bead, cone, cylinder, pyramid, frustum, ring)
 // attached; each frame the parts are written as instances into a PartBatch,
 // one instanced draw per primitive for the whole scene.
 //
@@ -13,12 +13,77 @@ import { MeshBuilder } from './renderer3d.js';
 
 // --- primitives ---------------------------------------------------------------------------------
 
-/** Unit-sized flat-shaded primitives, centred on the origin. */
-export function buildPrims(gl) {
+/**
+ * Denser versions of the solid primitives (about 3× the triangles): boxes with
+ * chamfered edges, rounder balls, 12-sided cylinders with bevelled rims.
+ */
+function detailPrims(gl) {
   const P = {};
-  P.box = new MeshBuilder().box(0, 0, 0, 1, 1, 1, '#ffffff').build(gl);
-  // Low-poly ball: icosahedron, subdivided once.
+  /** A face of a convex solid around the origin, wound to face outwards. */
+  const face = (mb, ...p) => {
+    const [a, b, c] = p, u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    if (n[0] * (a[0] + b[0] + c[0]) + n[1] * (a[1] + b[1] + c[1]) + n[2] * (a[2] + b[2] + c[2]) < 0) p.reverse();
+    if (p.length === 4) mb.quad(p[0], p[1], p[2], p[3], '#fff'); else mb.tri(p[0], p[1], p[2], '#fff');
+  };
   {
+    const mb = new MeshBuilder(), o = 0.5, i = 0.41, S = [1, -1];
+    const at = (a, va, b, vb, c, vc) => { const q = [0, 0, 0]; q[a] = va; q[b] = vb; q[c] = vc; return q; };
+    for (let a = 0; a < 3; a++) {
+      const b = (a + 1) % 3, c = (a + 2) % 3;
+      for (const s of S) {
+        face(mb, at(a, s * o, b, i, c, i), at(a, s * o, b, -i, c, i), at(a, s * o, b, -i, c, -i), at(a, s * o, b, i, c, -i));
+        for (const t of S) face(mb, at(a, i, b, s * o, c, t * i), at(a, -i, b, s * o, c, t * i), at(a, -i, b, s * i, c, t * o), at(a, i, b, s * i, c, t * o));
+      }
+    }
+    for (const x of S) for (const y of S) for (const z of S) face(mb, [x * o, y * i, z * i], [x * i, y * o, z * i], [x * i, y * i, z * o]);
+    P.box = mb.build(gl);
+  }
+  {
+    // Icosahedron, each face split in 9.
+    const t = (1 + Math.sqrt(5)) / 2, mb = new MeshBuilder(), F = 3;
+    const v = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
+    const f = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+    for (const [a, b, c] of f) {
+      const p = (i, j) => { const k = F - i - j, q = [0, 1, 2].map((d) => (v[a][d] * k + v[b][d] * i + v[c][d] * j) / F), l = Math.hypot(q[0], q[1], q[2]) * 2; return q.map((x) => x / l); };
+      for (let i = 0; i < F; i++) for (let j = 0; j < F - i; j++) {
+        face(mb, p(i, j), p(i + 1, j), p(i, j + 1));
+        if (i + j < F - 1) face(mb, p(i + 1, j), p(i + 1, j + 1), p(i, j + 1));
+      }
+    }
+    P.ball = mb.build(gl);
+  }
+  /** Rings of (radius, y) from bottom to top, capped. */
+  const lathe = (sides, rings) => {
+    const mb = new MeshBuilder(), n = rings.length;
+    const p = ([r, y], i) => [Math.cos(i / sides * Math.PI * 2) * r, y, Math.sin(i / sides * Math.PI * 2) * r];
+    for (let i = 0; i < sides; i++) {
+      for (let k = 0; k < n - 1; k++) {
+        if (rings[k + 1][0] > 0) face(mb, p(rings[k], i), p(rings[k + 1], i), p(rings[k + 1], i + 1), p(rings[k], i + 1));
+        else face(mb, p(rings[k], i), p(rings[k + 1], i), p(rings[k], i + 1));
+      }
+      face(mb, p(rings[0], i), p(rings[0], i + 1), [0, rings[0][1], 0]);
+      if (rings[n - 1][0] > 0) face(mb, p(rings[n - 1], i), p(rings[n - 1], i + 1), [0, rings[n - 1][1], 0]);
+    }
+    return mb.build(gl);
+  };
+  P.cyl = lathe(12, [[0.44, -0.5], [0.5, -0.43], [0.5, 0.43], [0.44, 0.5]]);
+  P.cone = lathe(12, [[0.44, -0.5], [0.5, -0.44], [0, 0.5]]);
+  P.frust = lathe(6, [[0.46, -0.5], [0.5, -0.44], [0.33, 0.43], [0.28, 0.5]]);
+  return P;
+}
+
+/**
+ * Unit-sized flat-shaded primitives, centred on the origin.
+ * @param {WebGL2RenderingContext} gl
+ * @param {{detail?: boolean}} [opts] detail: the denser versions (about 3× the triangles)
+ */
+export function buildPrims(gl, opts = {}) {
+  /** @type {Record<string, any>} */
+  const P = opts.detail ? detailPrims(gl) : {};
+  P.box ||= new MeshBuilder().box(0, 0, 0, 1, 1, 1, '#ffffff').build(gl);
+  // Low-poly ball: icosahedron, subdivided once.
+  if (!P.ball) {
     const t = (1 + Math.sqrt(5)) / 2;
     let v = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
     let f = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
@@ -32,6 +97,14 @@ export function buildPrims(gl) {
     }
     P.ball = mb.build(gl);
   }
+  // Bead: a plain octahedron, for small lights and studs (8 triangles).
+  {
+    const mb = new MeshBuilder(), h = 0.5;
+    for (const x of [h, -h]) for (const y of [h, -h]) for (const z of [h, -h]) {
+      if (x * y * z > 0) mb.tri([x, 0, 0], [0, y, 0], [0, 0, z], '#fff'); else mb.tri([0, y, 0], [x, 0, 0], [0, 0, z], '#fff');
+    }
+    P.bead = mb.build(gl);
+  }
   const radial = (sides, rTop, rBot, cap = true) => {
     const mb = new MeshBuilder();
     for (let i = 0; i < sides; i++) {
@@ -44,10 +117,10 @@ export function buildPrims(gl) {
     }
     return mb.build(gl);
   };
-  P.cone = radial(7, 0, 0.5);
-  P.cyl = radial(7, 0.5, 0.5);
+  P.cone ||= radial(7, 0, 0.5);
+  P.cyl ||= radial(7, 0.5, 0.5);
   P.pyr = radial(4, 0, 0.5);
-  P.frust = radial(6, 0.32, 0.5);
+  P.frust ||= radial(6, 0.32, 0.5);
   // Flat ring (annulus) in the XZ plane, facing up: selection and range circles.
   {
     const mb = new MeshBuilder(), n = 40, ri = 0.44;
@@ -94,9 +167,9 @@ const hex = (c) => {
 
 /** Collects part instances for the frame; one instanced draw per primitive. */
 export class PartBatch {
-  /** @param {WebGL2RenderingContext} gl */
-  constructor(gl) {
-    this.prims = buildPrims(gl);
+  /** @param {WebGL2RenderingContext} gl @param {{detail?: boolean}} [opts] see buildPrims() */
+  constructor(gl, opts = {}) {
+    this.prims = buildPrims(gl, opts);
     this.data = {};
     this.count = {};
     for (const k of Object.keys(this.prims)) { this.data[k] = new Float32Array(16 * 512); this.count[k] = 0; }

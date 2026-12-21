@@ -40,7 +40,7 @@
 // You win by taking the enemy main (your army there, no enemy army or
 // garrison, at the end of a round) or by wrecking every enemy base; after
 // MAX_ROUNDS the side with more left standing wins.
-import { SHOW, PLAN, MAX_ROUNDS, ECON, BEATS, TYPE_TECH, DIFFICULTY, TICKS_PER_TURN, S, buildMap, hexCentre } from './defs.js';
+import { SHOW, PLAN, TYPE_NAMES, TYPE_PLURAL, MAX_ROUNDS, ECON, BEATS, TYPE_TECH, DIFFICULTY, TICKS_PER_TURN, S, buildMap, hexCentre } from './defs.js';
 import { CARDS, legalDeck } from './cards.js';
 import { decodeCmd } from './cmd.js';
 import { aiPlan } from './ai.js';
@@ -247,8 +247,8 @@ export function planCtx(s, team) {
 /** Why a card cannot be played now ('' if it can). ctx: the planning budget (planCtx), used up by earlier plays. */
 export function cardError(s, team, card, ctx) {
   if (ctx.ap < card.ap) return 'No actions left';
-  if (card.req && armyByType(s, team)[card.req.type] < card.req.n) return `Needs ${card.req.n} ${['melee', 'ranged', 'cavalry'][card.req.type]} on the field`;
-  for (const f of card.fx) if (f.op === 'volley' && fightWith(s, team, 1) < 0) return 'No fight for your ranged';
+  if (card.req && armyByType(s, team)[card.req.type] < card.req.n) return `Needs ${card.req.n} ${card.req.n === 1 ? TYPE_NAMES[card.req.type].toLowerCase() : TYPE_PLURAL[card.req.type]} on the field`;
+  for (const f of card.fx) if (f.op === 'volley' && fightWith(s, team, 1) < 0) return 'No fight for your gunners';
   return '';
 }
 

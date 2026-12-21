@@ -10,18 +10,18 @@
 //
 // Effects (fx):
 //   stance {s}          your army's stance from now on (see STANCES in defs.js); the same stance again: a forced march
-//   expand              production-building target +1: the economy builds it when it can pay (a new base when its bases are full)
-//   amass               barracks target +1, built the same way
-//   fortify {n}         n garrison units in your main (they never move)
-//   tech                +1 tech level: barracks make ranged at 1, cavalry at 2 (at 2 already: cavalry now)
+//   expand              fabricator (production building) target +1: the economy builds it when it can pay (a new hub when its hubs are full)
+//   amass               foundry (barracks) target +1, built the same way
+//   fortify {n}         n turrets (garrison) in your main (they never move)
+//   tech                +1 tech level: foundries make gunners (ranged) at 1, striders (cav) at 2 (at 2 already: striders now)
 //   levy {type, n}      n units of a type in your main, now
-//   scout               a runner goes to the enemy main: you see every hex on the way (it stops at enemy army)
+//   scout               a drone goes to the enemy main: you see every hex on the way (it stops at enemy army)
 //   watch               a hidden watcher on the unseen hex nearest the enemy main: you see it and next door until an army finds it (else a scout)
 //   reveal              you see the whole map this round
 //   burrow              the enemy cannot see your army this round
-//   volley {n}          where your ranged fight, n enemy units fall first (needs ranged)
-//   charge              your cavalry kill 3 of the type they beat this round, not 2 (needs cavalry)
-//   shieldwall {n}      your melee lose n fewer in each fight this round (needs melee)
+//   volley {n}          where your gunners fight, n enemy units fall first (needs gunners)
+//   charge              your striders kill 3 of the type they beat this round, not 2 (needs striders)
+//   shieldwall {n}      your assault units lose n fewer in each fight this round (needs assault)
 //   actions {n}         more actions (echo, unused for now: your next card resolves twice)
 import { ECON } from './defs.js';
 
@@ -30,31 +30,31 @@ const C = (o) => Object.freeze({ idx: cardIdx++, ap: 1, req: null, race: -1, ...
 
 export const CARDS = [
   // Army stances.
-  C({ id: 'advance', type: 'stance', name: 'Advance', fx: [{ op: 'stance', s: 'advance' }], text: 'From now on your army marches on the contested front: the nearest region where you know enemy army stands, else enemy buildings. Already advancing: a forced march, two regions this round.' }),
-  C({ id: 'retreat', type: 'stance', name: 'Retreat', fx: [{ op: 'stance', s: 'retreat' }], text: 'From now on your army falls back toward your main base. Already retreating: a forced march, two regions this round.' }),
-  C({ id: 'harass', type: 'stance', name: 'Harass', fx: [{ op: 'stance', s: 'harass' }], text: 'From now on your army goes for the nearest enemy economy you know of: workers first, then buildings. Already harassing: a forced march.' }),
-  C({ id: 'regroup', type: 'stance', name: 'Regroup', fx: [{ op: 'stance', s: 'regroup' }], text: 'From now on your army gathers where it stands on average, into one force. Already regrouping: a forced march.' }),
+  C({ id: 'advance', type: 'stance', name: 'Advance', fx: [{ op: 'stance', s: 'advance' }], text: 'From now on your army marches on the contested front: the nearest region with known enemy army, else enemy buildings. Again: a forced march, two regions.' }),
+  C({ id: 'retreat', type: 'stance', name: 'Retreat', fx: [{ op: 'stance', s: 'retreat' }], text: 'From now on your army falls back toward your main hub. Again: a forced march, two regions.' }),
+  C({ id: 'harass', type: 'stance', name: 'Harass', fx: [{ op: 'stance', s: 'harass' }], text: 'From now on your army goes for the nearest enemy economy you know of: harvesters first, then buildings. Again: a forced march, two regions.' }),
+  C({ id: 'regroup', type: 'stance', name: 'Regroup', fx: [{ op: 'stance', s: 'regroup' }], text: 'From now on your army gathers where it stands on average, into one force. Again: a forced march, two regions.' }),
   // Economy.
-  C({ id: 'expand', type: 'economy', name: 'Expand', fx: [{ op: 'expand' }], text: 'Economy +1: your economy builds one more production building (3) when it can pay; a new base if your bases are full.' }),
-  C({ id: 'amass', type: 'economy', name: 'Amass', fx: [{ op: 'amass' }], text: 'Army production +1: your economy builds one more barracks (5) as soon as it can pay. Each barracks makes a unit a round.' }),
-  C({ id: 'fortify', type: 'economy', name: 'Fortify', fx: [{ op: 'fortify', n: ECON.fortifyAdds }], text: `${ECON.fortifyAdds} garrison units join your main base. They never move, and fight anything that comes.` }),
-  C({ id: 'tech', type: 'economy', name: 'Tech', fx: [{ op: 'tech' }], text: `Tech level +1: your barracks make ranged at level 1 and cavalry at level 2. At level 2 already: ${ECON.techMaxLevy} cavalry join your army.` }),
+  C({ id: 'expand', type: 'economy', name: 'Expand', fx: [{ op: 'expand' }], text: 'Economy +1: your economy builds one more fabricator (3 flux) when it can pay; a new hub if your hubs are full.' }),
+  C({ id: 'amass', type: 'economy', name: 'Amass', fx: [{ op: 'amass' }], text: 'Army production +1: your economy builds one more foundry (5 flux) as soon as it can pay. Each foundry makes a unit a round.' }),
+  C({ id: 'fortify', type: 'economy', name: 'Fortify', fx: [{ op: 'fortify', n: ECON.fortifyAdds }], text: `${ECON.fortifyAdds} turrets drop in round your main hub. They never move, and fire on anything that comes.` }),
+  C({ id: 'tech', type: 'economy', name: 'Tech', fx: [{ op: 'tech' }], text: `Tech level +1: your foundries make gunners at level 1 and striders at level 2. At level 2 already: ${ECON.techMaxLevy} striders join your army.` }),
   // Scouting.
-  C({ id: 'scout', type: 'scout', name: 'Scout', fx: [{ op: 'scout' }], text: 'A runner heads for the enemy main: this round you see every region on the way, until it meets enemy army.' }),
-  C({ id: 'watch', type: 'scout', name: 'Watchers', fx: [{ op: 'watch' }], text: 'A hidden watcher on the unseen region nearest the enemy: you see it and next door until an army finds it. Nothing unseen: it scouts instead.' }),
+  C({ id: 'scout', type: 'scout', name: 'Recon Drone', fx: [{ op: 'scout' }], text: 'A drone heads for the enemy main: this round you see every region on the way, until it meets enemy army.' }),
+  C({ id: 'watch', type: 'scout', name: 'Listening Post', fx: [{ op: 'watch' }], text: 'A hidden post on the unseen region nearest the enemy: you see it and next door until an army finds it. Nothing unseen: it sends a drone instead.' }),
   // Tactics for this round's fights.
-  C({ id: 'volley', type: 'tactic', name: 'Volley', req: { type: 1, n: 2 }, fx: [{ op: 'volley', n: 3 }], text: 'Where your ranged fight this round, 3 enemy units fall before the battle.' }),
-  C({ id: 'charge', type: 'tactic', name: 'Charge', req: { type: 2, n: 1 }, fx: [{ op: 'charge' }], text: 'This round each of your cavalry rides down 3 ranged instead of 2.' }),
-  C({ id: 'shieldwall', type: 'tactic', name: 'Shield Wall', req: { type: 0, n: 2 }, fx: [{ op: 'shieldwall', n: 2 }], text: 'This round your melee lose 2 fewer in every fight.' }),
+  C({ id: 'volley', type: 'tactic', name: 'Barrage', req: { type: 1, n: 2 }, fx: [{ op: 'volley', n: 3 }], text: 'Where your gunners fight this round, 3 enemy units fall before the battle.' }),
+  C({ id: 'charge', type: 'tactic', name: 'Overdrive', req: { type: 2, n: 1 }, fx: [{ op: 'charge' }], text: 'This round each of your striders runs down 3 gunners instead of 2.' }),
+  C({ id: 'shieldwall', type: 'tactic', name: 'Hardlight Wall', req: { type: 0, n: 2 }, fx: [{ op: 'shieldwall', n: 2 }], text: 'This round your assault units lose 2 fewer in every fight.' }),
   // Actions.
-  C({ id: 'multitask', type: 'meta', name: 'Multitask', ap: 0, fx: [{ op: 'actions', n: 2 }], text: 'No action: +2 actions this round.' }),
+  C({ id: 'multitask', type: 'meta', name: 'Parallel Orders', ap: 0, fx: [{ op: 'actions', n: 2 }], text: 'No action: +2 actions this round.' }),
   // Race cards.
-  C({ id: 'levy', race: 0, type: 'race', name: 'Levy', fx: [{ op: 'levy', type: 0, n: 3 }], text: 'Legion: 3 pikemen muster in your main at once.' }),
-  C({ id: 'bastion', race: 0, type: 'race', name: 'Bastion', fx: [{ op: 'fortify', n: 6 }], text: 'Legion: 6 garrison units join your main base.' }),
-  C({ id: 'swarm', race: 1, type: 'race', name: 'Swarm', fx: [{ op: 'levy', type: 0, n: 4 }], text: 'Brood: 4 thornlings hatch in your main at once.' }),
-  C({ id: 'burrow', race: 1, type: 'race', name: 'Burrow', ap: 0, fx: [{ op: 'burrow' }], text: 'Brood, no action: the enemy cannot see your army this round.' }),
-  C({ id: 'foresight', race: 2, type: 'race', name: 'Foresight', ap: 0, fx: [{ op: 'reveal' }], text: 'Court, no action: you see the whole map this round.' }),
-  C({ id: 'conjure', race: 2, type: 'race', name: 'Conjure', fx: [{ op: 'levy', type: 1, n: 2 }], text: 'Court: 2 sentinels (ranged) rise in your main at once, whatever your tech.' }),
+  C({ id: 'levy', race: 0, type: 'race', name: 'Drop Pods', fx: [{ op: 'levy', type: 0, n: 3 }], text: 'Combine: 3 assault suits land in your main at once.' }),
+  C({ id: 'bastion', race: 0, type: 'race', name: 'Firebase', fx: [{ op: 'fortify', n: 6 }], text: 'Combine: 6 turrets drop in round your main hub.' }),
+  C({ id: 'swarm', race: 1, type: 'race', name: 'Fruiting', fx: [{ op: 'levy', type: 0, n: 4 }], text: 'Bloom: 4 assault sporelings break ground in your main at once.' }),
+  C({ id: 'burrow', race: 1, type: 'race', name: 'Spore Cloud', ap: 0, fx: [{ op: 'burrow' }], text: 'Bloom, no action: the enemy cannot see your army this round.' }),
+  C({ id: 'foresight', race: 2, type: 'race', name: 'Uplink', ap: 0, fx: [{ op: 'reveal' }], text: 'Lattice, no action: you see the whole map this round.' }),
+  C({ id: 'conjure', race: 2, type: 'race', name: 'Print Run', fx: [{ op: 'levy', type: 1, n: 2 }], text: 'Lattice: 2 gunners are printed in your main at once, whatever your tech.' }),
 ];
 
 export const CARD_BY_ID = Object.fromEntries(CARDS.map((c) => [c.id, c.idx]));

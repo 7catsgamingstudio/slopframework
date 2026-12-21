@@ -4,9 +4,9 @@
 // The logic layer's map is a graph of tiles. Here each tile becomes an
 // irregular region: tile centres are jittered off the hex lattice and the
 // regions are their Voronoi cells, with a ring of off-map "ghost" cells (a
-// cliff down to the water) around them. The ground is a Delaunay
+// cliff down to the magma) around them. The ground is a Delaunay
 // triangulation of points sampled over the map, along every region border
-// (so borders come out as clean polygon edges) and around obstacles (trees,
+// (so borders come out as clean polygon edges) and around obstacles (stalks,
 // boulders, building pads, crystals). Every triangle knows its tile; the
 // walkable ones form the NavMesh the display's figures path over, around the
 // obstacles. Roads run between neighbouring tiles' centres.
@@ -104,7 +104,7 @@ export function buildWorld(mapIndex) {
     spots.push(ca);
   }
 
-  // --- obstacles: pads, crystals, trees, boulders ----------------------------------------------------------
+  // --- obstacles: pads, flux crystals, stalks, boulders ----------------------------------------------------------
   /** @type {{x: number, z: number, r: number, kind: string, tile: number, s?: number, rot?: number}[]} */
   const obst = [];
   const nearRoad = (x, z, pad) => roads.some(([a, b]) => segDist([x, z], centre[a], centre[b]) < ROAD + pad);
@@ -125,21 +125,28 @@ export function buildWorld(mapIndex) {
       const tree = h.kind === 'forest' ? rand() < 0.85 : rand() < 0.3;
       const r = tree ? 0.55 + rand() * 0.25 : 0.5 + rand() * 0.45;
       if (nearRoad(x, z, r + 0.5) || !clearOf(x, z, r + (h.slots ? 0.6 : 0.2))) continue;
-      const o = { x, z, r, kind: tree ? 'tree' : 'rock', tile: h.id, s: tree ? 0.9 + rand() * 0.5 : r * 1.6, rot: rand() * 6.28 };
+      const o = { x, z, r, kind: tree ? 'stalk' : 'rock', tile: h.id, s: tree ? 0.9 + rand() * 0.5 : r * 1.6, rot: rand() * 6.28 };
       obst.push(o); decor.push(o); k++;
     }
-    // Small scenery that does not block: grass tufts and pebbles.
+    // Small scenery that does not block: sprouts and debris.
     for (let k = 0; k < 10; k++) {
       const a = rand() * Math.PI * 2, d = Math.sqrt(rand()) * R * 0.85, x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
       if (regionAt(x, z) !== h.id || nearRoad(x, z, 0.2) || !clearOf(x, z, 0.1)) continue;
-      decor.push({ x, z, r: 0, kind: rand() < 0.7 ? 'tuft' : 'pebble', tile: h.id, s: 0.6 + rand() * 0.5, rot: rand() * 6.28 });
+      decor.push({ x, z, r: 0, kind: rand() < 0.6 ? 'sprout' : 'pebble', tile: h.id, s: 0.6 + rand() * 0.5, rot: rand() * 6.28 });
     }
   }
-  // Ghost-ring scenery: trees on the cliff tops just off the map.
+  // Ghost-ring scenery: rock spikes on the cliff tops just off the map.
   for (const g of ghosts) if (g.ring === 0) for (let k = 0; k < 4; k++) {
     const x = g.c[0] + jit(R * 0.6), z = g.c[1] + jit(R * 0.6);
     if (regionAt(x, z) >= 0) continue;
-    decor.push({ x, z, r: 0, kind: 'cliffTree', tile: -1, s: 0.9 + rand() * 0.6, rot: rand() * 6.28 });
+    decor.push({ x, z, r: 0, kind: 'spike', tile: -1, s: 0.9 + rand() * 0.6, rot: rand() * 6.28 });
+  }
+
+  // Beacons light the roads.
+  for (const [a, b] of roads) for (const [k, side] of [[0.36, 1], [0.64, -1]]) {
+    const [ax, az] = centre[a], [bx, bz] = centre[b], L = Math.hypot(bx - ax, bz - az) || 1;
+    const x = ax + (bx - ax) * k - (bz - az) / L * side * (ROAD + 0.25), z = az + (bz - az) * k + (bx - ax) / L * side * (ROAD + 0.25), tile = regionAt(x, z);
+    if (tile >= 0 && clearOf(x, z, 0.1) && !nearRoad(x, z, 0)) decor.push({ x, z, r: 0, kind: 'beacon', tile, s: 1, rot: Math.atan2(bx - ax, bz - az) });
   }
 
   // --- sample points -------------------------------------------------------------------------------------------
@@ -215,7 +222,7 @@ export function buildWorld(mapIndex) {
   const height = pts.map(([x, z]) => {
     const r = regionAt(x, z);
     if (r < 0) {
-      // Off the map: a cliff down to the water, then a far shore.
+      // Off the map: a cliff down to the magma, then a far shore.
       let d = Infinity;
       for (const c of centre) d = Math.min(d, Math.hypot(c[0] - x, c[1] - z));
       return d < R * 1.25 ? -0.4 - (d - R) * 0.6 + hRand(x, z) * 0.6 : -2.6 + hRand(x, z) * 0.8;
@@ -234,21 +241,33 @@ export function buildWorld(mapIndex) {
     }
     for (let i = 0; i < pts.length; i++) if (height[i] > -0.5) height[i] = height[i] * 0.5 + (sum[i] / cnt[i]) * 0.5;
   }
-  /** Ground height at (x, z). */
+  // The drawn ground splits every triangle in four; the new points (one per
+  // edge) are nudged up or down a little off the roads and pads. edgeY[t * 3 + k]
+  // is the height at the middle of triangle t's edge from corner k to k + 1.
+  const edgeY = new Float32Array(T * 3), rough = (t) => triKind[t] === 'void' ? 0.3 : triKind[t] === 'ground' ? 0.11 : 0;
+  for (let t = 0; t < T; t++) for (let k = 0; k < 3; k++) {
+    const i = tris[t * 3 + k], j = tris[t * 3 + (k + 1) % 3], n = nav.nb[t * 3 + k];
+    const h = Math.sin(Math.min(i, j) * 12.9898 + Math.max(i, j) * 78.233) * 43758.5453, amp = Math.min(rough(t), n >= 0 ? rough(n) : 0);
+    edgeY[t * 3 + k] = (height[i] + height[j]) / 2 + (h - Math.floor(h) - 0.5) * 2 * amp;
+  }
+  /** Ground height at (x, z), on the split triangles. */
   const heightAt = (x, z) => {
     const t = nav.locate(x, z);
     if (t < 0) return -2.5;
     const [i, j, k] = [tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]], a = pts[i], b = pts[j], c = pts[k];
     const det = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]) || 1;
     const l1 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (z - c[1])) / det, l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (z - c[1])) / det;
-    return height[i] * l1 + height[j] * l2 + height[k] * (1 - l1 - l2);
+    const l = [l1, l2, 1 - l1 - l2], y = [height[i], height[j], height[k]], m = edgeY, o = t * 3;
+    // In a corner's quarter: that corner and the middles of its two edges; else the middle quarter.
+    for (let c = 0; c < 3; c++) if (l[c] >= 0.5) return y[c] * (2 * l[c] - 1) + m[o + c] * 2 * l[(c + 1) % 3] + m[o + (c + 2) % 3] * 2 * l[(c + 2) % 3];
+    return m[o] * (1 - 2 * l[2]) + m[o + 1] * (1 - 2 * l[0]) + m[o + 2] * (1 - 2 * l[1]);
   };
 
   const dir = (() => { const [a, b] = M.mains.map((m) => centre[m]), L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / L, (b[1] - a[1]) / L]; })();
 
   /**
    * Where a side's group of a type stands on a tile (type 3: garrison):
-   * melee in front, ranged behind, cavalry on the flank, facing the enemy
+   * assault in front, gunners behind, striders on the flank, facing the enemy
    * when the tile is contested; on its walkable ground.
    */
   const groupSpot = (tile, team, type, contested) => {
@@ -265,7 +284,7 @@ export function buildWorld(mapIndex) {
   const tileAt = (x, z) => regionAt(x, z);
 
   const w = {
-    M, centre, cells, ghosts, hall, slots, stores, crystals, decor, obst, roads, pts, tris, triTile, triKind, height,
+    M, centre, cells, ghosts, hall, slots, stores, crystals, decor, obst, roads, pts, tris, triTile, triKind, height, edgeY,
     nav, heightAt, groupSpot, snap, tileAt, dir, bounds: [minX - R, minZ - R, maxX + R, maxZ + R],
   };
   WORLDS.set(mapIndex, w);

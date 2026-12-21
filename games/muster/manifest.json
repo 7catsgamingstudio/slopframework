@@ -1,8 +1,8 @@
 {
   "name": "muster",
   "title": "Muster",
-  "description": "An economy-and-army game on a small hex map, played with a deck of orders: set your army's stance, expand, amass, tech and scout. Hard-counter fights, fog of war, three races, a deck you build.",
+  "description": "A dark sci-fi economy-and-army game played with a deck of orders: set your army's stance, expand, amass, tech and scout over a dying mining world. Hard-counter fights, fog of war, three races, a deck you build.",
   "players": "1-2",
   "port": 8208,
-  "color": "#e0ac3c"
+  "color": "#35bce0"
 }

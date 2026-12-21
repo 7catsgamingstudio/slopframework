@@ -15,28 +15,28 @@ import {
 import { encode, MAX_PLAYS } from './cmd.js';
 import { CARDS, poolOf, DEFAULT_DECKS, deckError } from './cards.js';
 import {
-  S, TICK_RATE, TICKS_PER_TURN, RACES, TEAM_COLORS, ECON, MAX_ROUNDS, DIFFICULTY, STANCE_NAMES, TYPE_NAMES, MAPS, PLAN,
+  S, TICK_RATE, TICKS_PER_TURN, RACES, TEAM_COLORS, ECON, MAX_ROUNDS, DIFFICULTY, STANCE_NAMES, TYPE_NAMES, TYPE_PLURAL, BUILD_NAMES, MAPS, PLAN,
 } from './defs.js';
-import { View, Fx, Scene, Portraits, txt, alphaHex, hexAt, hexInfo, focusBox } from './render.js';
+import { DARK, View, Fx, Scene, Portraits, txt, alphaHex, hexAt, hexInfo, focusBox } from './render.js';
 import { Display } from './display.js';
 import { R } from './world.js';
 
 const theme = createTheme(defaultTheme, {
+  radius: 3,
   colors: {
-    panel: '#1b1712f2', panelBorder: '#e8c87a33', title: '#ffe3a0', text: '#efe6d2', dim: '#a89a80',
-    button: '#3a3024', buttonHover: '#4a3e2e', buttonActive: '#2a2219', primary: '#c8962a', primaryHover: '#e0ac3c',
-    primaryText: '#1b1408', focus: '#ffd27a', accent: '#e0ac3c', selection: '#c8962a55', field: '#120f0b',
+    panel: '#0a1118f2', panelBorder: '#4fb6d833', title: '#bfeaff', text: '#dbe7ef', dim: '#7f94a6',
+    button: '#172633', buttonHover: '#233a4c', buttonActive: '#101c27', primary: '#1d8fb4', primaryHover: '#35bce0',
+    primaryText: '#03131b', focus: '#8fe4ff', accent: '#35bce0', selection: '#1d8fb455', field: '#05090d',
   },
 });
-const app = await createApp({ clearColor: [0.09, 0.12, 0.14], theme });
+const app = await createApp({ clearColor: DARK, theme });
 const { ui, input, audio } = app;
 const id = identity();
 const client = new GameClient({ game: 'muster' });
 const account = new AccountWidget(id);
 const r3d = app.r3d;
-r3d.light = { dir: [0.45, -0.85, 0.35], color: [1.0, 0.95, 0.84] };
-r3d.ambient = { sky: [0.55, 0.6, 0.68], ground: [0.26, 0.26, 0.2] };
-r3d.fog = { color: [0.09, 0.12, 0.14], near: 90, far: 220 };
+r3d.light = { dir: [0.45, -0.85, 0.35], color: [0.76, 0.71, 0.7] };
+r3d.ambient = { sky: [0.27, 0.32, 0.43], ground: [0.2, 0.12, 0.09] };   // cold sky, warm bounce off the magma
 const scene = new Scene(app.gl);
 const portraits = new Portraits(app.gl, r3d, [app.canvas.width, app.canvas.height]);
 
@@ -88,8 +88,8 @@ const sfx = {
   error: () => audio.tone({ freq: 170, duration: 0.14, volume: 0.06, type: 'square' }),
   build: () => audio.tone({ freq: 440, duration: 0.08, volume: 0.04, type: 'square', slide: 1.5 }),
   ready: () => [0, 7].forEach((st, i) => audio.tone({ freq: 523 * 2 ** (st / 12), duration: 0.09, delay: i * 0.07, volume: 0.06, type: 'square' })),
-  battle: () => [0, 4, 7, 12].forEach((st, i) => audio.tone({ freq: 392 * 2 ** (st / 12), duration: 0.1, delay: i * 0.08, volume: 0.07, type: 'square' })),
-  plan: () => [12, 7].forEach((st, i) => audio.tone({ freq: 392 * 2 ** (st / 12), duration: 0.12, delay: i * 0.1, volume: 0.06, type: 'triangle' })),
+  battle: () => [0, 3, 7, 6].forEach((st, i) => audio.tone({ freq: 147 * 2 ** (st / 12), duration: 0.1, delay: i * 0.08, volume: 0.07, type: 'square' })),
+  plan: () => [12, 7].forEach((st, i) => audio.tone({ freq: 294 * 2 ** (st / 12), duration: 0.12, delay: i * 0.1, volume: 0.06, type: 'triangle' })),
   win: () => [0, 4, 7, 12, 16, 19, 24].forEach((st, i) => audio.tone({ freq: 523 * 2 ** (st / 12), duration: 0.16, delay: i * 0.1, volume: 0.08, type: 'square' })),
   lose: () => [7, 5, 3, 0].forEach((st, i) => audio.tone({ freq: 330 * 2 ** (st / 12), duration: 0.3, delay: i * 0.2, volume: 0.07, type: 'triangle' })),
 };
@@ -117,7 +117,7 @@ function startSolo() {
   const sess = new LocalLockstep(musterSim, { params, slots: [{ slot: 0, id: 'me', name: me }], slot: 0, tickRate: TICK_RATE, ticksPerTurn: TICKS_PER_TURN });
   endGame();
   G = newGame('solo', sess, 0, [me]);
-  pushMsg('Plan your first moves: pick cards from your hand, then press Ready.', '#ffe3a0');
+  pushMsg('Plan your first moves: pick cards from your hand, then press End turn.', '#bfeaff');
   screen = 'game';
 }
 
@@ -161,7 +161,7 @@ function startAttract() {
   attract = newGame('attract', sess, -1, []);
 }
 
-function pushMsg(text, color = '#efe6d2') {
+function pushMsg(text, color = '#dbe7ef') {
   if (!G) return;
   G.msgs.push({ text, color, t: app.time });
   if (G.msgs.length > 6) G.msgs.shift();
@@ -186,33 +186,33 @@ function onTick(g) {
       case 'fight':
         if (sees(ev.hex)) {
           const [x, z] = w.centre[ev.hex];
-          g.fx.add({ kind: 'ring', x, z, r: R * 1.6, color: '#ffb040', dur: 0.9, t0: now + (s.show ? s.show.fight[0] / S / (g.sess.speed || 1) : 0) }, now);
+          g.fx.add({ kind: 'ring', x, z, r: R * 1.6, color: '#ff8a3c', dur: 0.9, t0: now + (s.show ? s.show.fight[0] / S / (g.sess.speed || 1) : 0) }, now);
           if (live) sfx.hit();
           ev.loss.forEach((l, t) => { const n = l.reduce((a, c) => a + c, 0); if (n) pop(ev.hex, `−${n}`, TEAM_COLORS[t], at('fight') + 0.8 + t * 0.3); });
         }
         break;
       case 'raze':
-        if (sees(ev.hex)) { if (live) sfx.boom(); pop(ev.hex, ev.base ? 'Base razed!' : 'Razed', '#ffb040', at('fight') + 0.8); }
-        if (live && team >= 0 && ev.team === team) pushMsg(`Your ${ev.base ? 'base' : 'buildings'} in a region were razed.`, '#ff9a7a');
+        if (sees(ev.hex)) { if (live) sfx.boom(); pop(ev.hex, ev.base ? 'Hub destroyed!' : 'Destroyed', '#ff8a3c', at('fight') + 0.8); }
+        if (live && team >= 0 && ev.team === team) pushMsg(`Your ${ev.base ? 'hub' : 'buildings'} in a region ${ev.base ? 'was' : 'were'} destroyed.`, '#ff9a7a');
         break;
       case 'made':
-        if (team < 0 || ev.team === team) pop(ev.hex, `+${ev.n} ${TYPE_NAMES[ev.type].toLowerCase()}`, TEAM_COLORS[ev.team], at('econ') + 0.2);
+        if (team < 0 || ev.team === team) pop(ev.hex, `+${ev.n} ${ev.n === 1 ? TYPE_NAMES[ev.type].toLowerCase() : TYPE_PLURAL[ev.type]}`, TEAM_COLORS[ev.team], at('econ') + 0.2);
         break;
       case 'garrison':
-        if (team < 0 || ev.team === team) pop(ev.hex, `+${ev.n} garrison`, '#ffe680', at('econ') + 0.2);
+        if (team < 0 || ev.team === team) pop(ev.hex, `+${ev.n} turret${ev.n === 1 ? '' : 's'}`, '#ffc46a', at('econ') + 0.2);
         break;
       case 'worker':
-        if (team < 0 || ev.team === team) pop(ev.hex, '+1 worker', '#c8e8a0', at('econ') + 0.5);
+        if (team < 0 || ev.team === team) pop(ev.hex, '+1 harvester', '#8ff5e0', at('econ') + 0.5);
         break;
       case 'build':
-        if (team < 0 || ev.team === team) { pop(ev.hex, `+${ev.kind}`, '#ffe3a0', at('econ') + 0.1); if (live && ev.kind !== 'store') sfx.build(); }
+        if (team < 0 || ev.team === team) { pop(ev.hex, `+${BUILD_NAMES[ev.kind]}`, '#bfeaff', at('econ') + 0.1); if (live && ev.kind !== 'store') sfx.build(); }
         break;
       case 'base':
-        if (sees(ev.hex)) pop(ev.hex, 'New base', TEAM_COLORS[ev.team]);
-        if (live && team >= 0 && ev.team !== team && s.vis[team][ev.hex]) pushMsg('The enemy built a new base.', TEAM_COLORS[ev.team]);
+        if (sees(ev.hex)) pop(ev.hex, 'New hub', TEAM_COLORS[ev.team]);
+        if (live && team >= 0 && ev.team !== team && s.vis[team][ev.hex]) pushMsg('The enemy built a new hub.', TEAM_COLORS[ev.team]);
         break;
       case 'tech':
-        if (live && (team < 0 || ev.team === team)) pushMsg(`${who(g, ev.team)}: tech ${ev.level} — barracks now make ${ev.level === 1 ? 'ranged' : 'cavalry'} too.`, '#bcd6ff');
+        if (live && (team < 0 || ev.team === team)) pushMsg(`${who(g, ev.team)}: tech ${ev.level} — foundries now make ${TYPE_PLURAL[ev.level]} too.`, '#bcd6ff');
         break;
       case 'stance':
         if (live && (team < 0 || ev.team === team)) pushMsg(`${who(g, ev.team)}: army ${STANCE_NAMES[ev.s].toLowerCase()}.`, TEAM_COLORS[ev.team]);
@@ -221,10 +221,10 @@ function onTick(g) {
         if (live && (team < 0 || ev.team === team)) pushMsg(`${who(g, ev.team)}: forced march — two regions this round.`, TEAM_COLORS[ev.team]);
         break;
       case 'target':
-        if (live && (team < 0 || ev.team === team)) pushMsg(`${who(g, ev.team)}: ${ev.kind} target ${ev.n} — built as soon as it can be paid.`, '#ffe3a0');
+        if (live && (team < 0 || ev.team === team)) pushMsg(`${who(g, ev.team)}: ${BUILD_NAMES[ev.kind]} target ${ev.n} — built as soon as it can be paid.`, '#bfeaff');
         break;
       case 'watchlost':
-        if (live && ev.team === team) pushMsg('A watcher was found and lost.', '#ff9a7a');
+        if (live && ev.team === team) pushMsg('A listening post was found and lost.', '#ff9a7a');
         break;
     }
   }
@@ -241,7 +241,7 @@ function onTick(g) {
       const theirs = s.plays.filter((p) => p.team !== team && p.ok).length;
       if (team >= 0) pushMsg(theirs ? `The enemy played ${theirs} card${theirs > 1 ? 's' : ''}.` : 'The enemy played nothing.', TEAM_COLORS[1 - team]);
       g.revealAt = now;
-    } else if (ev.k === 'left' && ev.team !== team) pushMsg(`${nameOf(g, ev.team)} left — the CPU takes command.`, '#ffe3a0');
+    } else if (ev.k === 'left' && ev.team !== team) pushMsg(`${nameOf(g, ev.team)} left — the CPU takes command.`, '#bfeaff');
     else if (ev.k === 'over' && !g.seenOver) {
       g.seenOver = true;
       if (team >= 0) (ev.winner === team ? sfx.win : sfx.lose)();
@@ -251,7 +251,7 @@ function onTick(g) {
 
 // --- card faces ----------------------------------------------------------------------------------------------
 
-const RACE_FRAME = ['#d8b25a', '#7bd36a', '#a98cff'];
+const RACE_FRAME = ['#ffb04a', '#a8e05a', '#b48cff'];
 const TYPE_LABEL = { stance: 'STANCE', economy: 'ECONOMY', scout: 'SCOUT', tactic: 'TACTIC', meta: 'ACTIONS', race: 'RACE' };
 const GLYPH = { advance: '⚔', retreat: '⌂', harass: '✗', regroup: '◎', scout: '◉', watch: '◉', volley: '➶', charge: '➤', shieldwall: '⛨', multitask: '❖', burrow: '◌', foresight: '◉' };
 /** Which portrait a card shows. */
@@ -276,44 +276,46 @@ function cardArt(b, card, race, ax, ay, aw, ah, k, frame) {
   }
 }
 
+const needs = (q) => `${q.n} ${q.n === 1 ? TYPE_NAMES[q.type].toLowerCase() : TYPE_PLURAL[q.type]}`;
+
 /** Draw a card face. o: {race, dim, err, glow, count} */
 function drawCardFace(b, card, x, y, w, h, o = {}) {
   const k = w / 128, frame = card.race >= 0 ? RACE_FRAME[card.race] : '#b8c4d0';
-  if (o.glow) b.rect(x - 4 * k, y - 4 * k, w + 8 * k, h + 8 * k, alphaHex(o.glow, 0.6), 13 * k);
-  b.rect(x + 3 * k, y + 6 * k, w, h, '#00000070', 10 * k);
-  b.gradientRect(x, y, w, h, '#332b20', '#191510', 10 * k);
-  b.rectOutline(x, y, w, h, frame, Math.max(1.5, 2 * k), 10 * k);
+  if (o.glow) b.rect(x - 4 * k, y - 4 * k, w + 8 * k, h + 8 * k, alphaHex(o.glow, 0.6), 6 * k);
+  b.rect(x + 3 * k, y + 6 * k, w, h, '#00000070', 4 * k);
+  b.gradientRect(x, y, w, h, '#17232f', '#080d13', 4 * k);
+  b.rectOutline(x, y, w, h, frame, Math.max(1.5, 2 * k), 4 * k);
   const ax = x + 7 * k, ay = y + 24 * k, aw = w - 14 * k, ah = 70 * k;
-  b.gradientRect(ax, ay, aw, ah, alphaHex(frame, 0.4), '#121019', 5 * k);
+  b.gradientRect(ax, ay, aw, ah, alphaHex(frame, 0.4), '#05070b', 2 * k);
   cardArt(b, card, o.race ?? Math.max(0, card.race), ax, ay, aw, ah, k, frame);
   if (card.ap === 0) {
-    b.rect(x + 6 * k, y + 6 * k, 30 * k, 13 * k, '#1a4a5a', 4 * k);
-    txt(b, 'FREE', x + 21 * k, y + 16 * k, { size: 8 * k, weight: 900, align: 'center', color: '#9ff0ff' });
+    b.rect(x + 6 * k, y + 6 * k, 30 * k, 13 * k, '#1a4a5a', 2 * k);
+    txt(b, 'FREE', x + 21 * k, y + 16 * k, { size: 8 * k, weight: 900, align: 'center', color: '#8ff5e0' });
   }
-  txt(b, card.name, x + w / 2 + (card.ap === 0 ? 12 * k : 0), y + 17 * k, { size: 11.5 * k, weight: 800, align: 'center', color: '#fff2d0', maxWidth: w - 44 * k });
-  if (w < 90) { if (o.dim) b.rect(x, y, w, h, '#00000080', 10 * k); return; }
+  txt(b, card.name, x + w / 2 + (card.ap === 0 ? 12 * k : 0), y + 17 * k, { size: 11.5 * k, weight: 800, align: 'center', color: '#eaf6ff', maxWidth: w - 44 * k });
+  if (w < 90) { if (o.dim) b.rect(x, y, w, h, '#00000080', 4 * k); return; }
   txt(b, `${TYPE_LABEL[card.type]} · ${card.race >= 0 ? RACES[card.race].short : 'Any'}`, x + w / 2, y + 106 * k, { size: 8.5 * k, weight: 800, align: 'center', color: frame });
   let ty = y + 117 * k;
-  if (card.req) { txt(b, `Needs ${card.req.n} ${['melee', 'ranged', 'cavalry'][card.req.type]}`, x + w / 2, ty + 2 * k, { size: 9 * k, weight: 800, align: 'center', color: '#ffc870' }); ty += 12 * k; }
-  txt(b, card.text, x + 8 * k, ty + 2 * k, { size: (card.text.length > 150 ? 8.2 : 9) * k, color: '#e8dcc4', maxWidth: w - 16 * k, lineHeight: 1.12 });
-  if (o.dim) b.rect(x, y, w, h, '#00000080', 10 * k);
+  if (card.req) { txt(b, `Needs ${needs(card.req)}`, x + w / 2, ty + 2 * k, { size: 9 * k, weight: 800, align: 'center', color: '#ffc870' }); ty += 12 * k; }
+  txt(b, card.text, x + 8 * k, ty + 2 * k, { size: (card.text.length > 150 ? 8.2 : 9) * k, color: '#cddbe5', maxWidth: w - 16 * k, lineHeight: 1.12 });
+  if (o.dim) b.rect(x, y, w, h, '#00000080', 4 * k);
   if (o.err) {
     b.rect(x, y + h - 24 * k, w, 24 * k, '#7a1a14ee', 0);
     txt(b, o.err, x + w / 2, y + h - 9 * k, { size: 9 * k, weight: 800, align: 'center', color: '#ffd0c8', maxWidth: w - 6 * k });
   }
   if (o.count != null) {
-    b.rect(x + w - 34 * k, y + h - 24 * k, 30 * k, 20 * k, o.count ? '#e0ac3c' : '#3a3024', 6 * k);
-    txt(b, `×${o.count}`, x + w - 19 * k, y + h - 9 * k, { size: 12 * k, weight: 900, align: 'center', color: o.count ? '#1b1408' : '#a89a80' });
+    b.rect(x + w - 34 * k, y + h - 24 * k, 30 * k, 20 * k, o.count ? '#35bce0' : '#172633', 6 * k);
+    txt(b, `×${o.count}`, x + w - 19 * k, y + h - 9 * k, { size: 12 * k, weight: 900, align: 'center', color: o.count ? '#03131b' : '#7f94a6' });
   }
 }
 
 /** A card's back (the enemy's plays, the piles). */
-function drawCardBack(b, x, y, w, h, color = '#c8962a') {
+function drawCardBack(b, x, y, w, h, color = '#1d8fb4') {
   const k = w / 128;
-  b.rect(x + 2 * k, y + 4 * k, w, h, '#00000060', 10 * k);
-  b.gradientRect(x, y, w, h, '#3a2e20', '#1e1810', 10 * k);
-  b.rectOutline(x, y, w, h, color, Math.max(1, 2 * k), 10 * k);
-  b.rectOutline(x + 8 * k, y + 8 * k, w - 16 * k, h - 16 * k, alphaHex(color, 0.5), 1, 7 * k);
+  b.rect(x + 2 * k, y + 4 * k, w, h, '#00000060', 4 * k);
+  b.gradientRect(x, y, w, h, '#14222e', '#080f16', 4 * k);
+  b.rectOutline(x, y, w, h, color, Math.max(1, 2 * k), 4 * k);
+  b.rectOutline(x + 8 * k, y + 8 * k, w - 16 * k, h - 16 * k, alphaHex(color, 0.5), 1, 3 * k);
   b.ring(x + w / 2, y + h / 2, 26 * k, alphaHex(color, 0.7), Math.max(1, 3 * k));
   txt(b, 'M', x + w / 2, y + h / 2 + 10 * k, { size: 28 * k, weight: 900, align: 'center', color: alphaHex(color, 0.8) });
 }
@@ -330,10 +332,10 @@ const inside = (p, r) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.
 function hudButton(b, g, r, label, o = {}) {
   const p = input.pointer, over = inside(p, r);
   if (over && g) g.overHud = true;
-  const col = o.disabled ? '#2a241c' : o.primary ? (over ? '#e0ac3c' : '#c8962a') : over ? '#4a3e2e' : '#3a3024';
-  b.rect(r.x, r.y, r.w, r.h, col, o.round ?? 8);
-  b.rectOutline(r.x, r.y, r.w, r.h, o.primary ? '#ffe3a0' : '#e8c87a44', 1, o.round ?? 8);
-  txt(b, label, r.x + r.w / 2, r.y + r.h / 2 + (o.size || 14) * 0.36, { size: o.size || 14, weight: 800, align: 'center', color: o.disabled ? '#6a5e4c' : o.primary ? '#1b1408' : '#efe6d2' });
+  const col = o.disabled ? '#101a23' : o.primary ? (over ? '#35bce0' : '#1d8fb4') : over ? '#233a4c' : '#172633';
+  b.rect(r.x, r.y, r.w, r.h, col, o.round ?? 3);
+  b.rectOutline(r.x, r.y, r.w, r.h, o.primary ? '#bfeaff' : '#4fb6d844', 1, o.round ?? 3);
+  txt(b, label, r.x + r.w / 2, r.y + r.h / 2 + (o.size || 14) * 0.36, { size: o.size || 14, weight: 800, align: 'center', color: o.disabled ? '#48596a' : o.primary ? '#03131b' : '#dbe7ef' });
   return !o.disabled && over && p.pressed;
 }
 
@@ -389,7 +391,7 @@ function gameFrame(g, width, height, dt, interactive) {
   const L = layout(g, width, height);
   // Camera: framed on what you can see at the start of each phase (unless you moved it); drag, WASD and the wheel move it.
   const view = g.view, w = D.w;
-  view.bounds = w.bounds;
+  view.area = w.centre;
   if (g.team === 1 && !g.yawSet) { view.yaw = Math.atan2(-w.dir[0], -w.dir[1]); g.yawSet = true; }
   else if (!g.yawSet) { view.yaw = Math.atan2(w.dir[0], w.dir[1]); g.yawSet = true; }
   // The field the camera frames: above the play zone while you plan, above the hand while the round plays.
@@ -407,14 +409,19 @@ function gameFrame(g, width, height, dt, interactive) {
   }
   if (interactive && !ui.wantsKeyboard) {
     const sp = 600 * dt;
-    if (input.isDown('ArrowLeft') || input.isDown('KeyA')) { view.pan(sp, 0); g.userCam = true; }
-    if (input.isDown('ArrowRight') || input.isDown('KeyD')) { view.pan(-sp, 0); g.userCam = true; }
+    if (input.isDown('ArrowLeft') || input.isDown('KeyA')) { view.pan(-sp, 0); g.userCam = true; }
+    if (input.isDown('ArrowRight') || input.isDown('KeyD')) { view.pan(sp, 0); g.userCam = true; }
     if (input.isDown('ArrowUp') || input.isDown('KeyW')) { view.pan(0, sp); g.userCam = true; }
     if (input.isDown('ArrowDown') || input.isDown('KeyS')) { view.pan(0, -sp); g.userCam = true; }
     if (input.pressed('KeyC')) { view.frame(box(), width * 0.9, (fieldBot - fieldTop) * 0.9); g.userCam = false; }
     if (p.wheel && !ui.wantsPointer && !g.pile) { view.zoomBy(Math.exp(p.wheel * 0.0012)); g.userCam = true; }
   }
   view.update(width, height, dt);
+  // A drag on the map (started below) holds the ground under the pointer.
+  if (g.pan && p.down) {
+    if (!g.pan.moved && Math.hypot(p.x - g.pan.x, p.y - g.pan.y) > 5) g.pan.moved = g.userCam = true;
+    if (g.pan.moved && g.pan.held) { view.drag(g.pan.held, p.x, p.y); view.update(width, height); }
+  }
 
   // World: the display layer plays the round out; the scene draws it under the viewer's fog.
   D.update(s, g.sess.alpha || 0, dt);
@@ -438,17 +445,13 @@ function gameFrame(g, width, height, dt, interactive) {
   const rest = now - g.hxAt > 0.5 || input.isDown('ShiftLeft') || input.isDown('ShiftRight');
   if (hover >= 0 && !g.overHud && rest && !g.pile && (p.x > 0 || p.y > 0) && !L.compact) {
     const [first, ...more] = hexInfo(s, w, g.team, hover);
-    tip(b, first, more, '#e8dcc4', p.x, p.y, width);
+    tip(b, first, more, '#cddbe5', p.x, p.y, width);
   }
   if (g.pile && me) drawPile(g, b, width, height);
 
-  // Drag the map to pan.
+  // Take hold of the map to pan.
   if (interactive && !g.overHud && !ui.wantsPointer && !g.drag && !g.pile) {
-    if (p.pressed) g.pan = { x: p.x, y: p.y, moved: false };
-  }
-  if (g.pan && p.down) {
-    const dx = p.x - g.pan.x, dy = p.y - g.pan.y;
-    if (g.pan.moved || Math.hypot(dx, dy) > 5) { g.pan.moved = true; view.pan(dx, dy); g.pan.x = p.x; g.pan.y = p.y; g.userCam = true; }
+    if (p.pressed) g.pan = { x: p.x, y: p.y, moved: false, held: view.grab(p.x, p.y) };
   }
   if (p.released) g.pan = null;
   if (interactive && input.pressed('Escape')) { if (g.pile) g.pile = null; else g.menu = !g.menu; }
@@ -482,24 +485,24 @@ function sideInfo(s, viewer, t) {
 
 function drawTopBar(g, b, width, L) {
   const s = g.sess.state, team = viewTeam(g), compact = L.compact, top = L.top;
-  b.gradientRect(0, 0, width, top, '#231d15f0', '#17130ee8');
-  b.rect(0, top - 2, width, 2, '#e8c87a44');
+  b.gradientRect(0, 0, width, top, '#0d161ff0', '#070c12e8');
+  b.rect(0, top - 2, width, 2, '#4fb6d844');
   const sides = g.team === 1 ? [1, 0] : [0, 1];
   sides.forEach((t, i) => {
     const P = s.players[t], w = compact ? width / 2 - 24 : Math.min(320, width * 0.28), x = i === 0 ? 14 : width - 14 - w;
     const al = i === 0 ? 'left' : 'right', tx = i === 0 ? x : x + w;
     txt(b, `${nameOf(g, t)} · ${compact ? RACES[P.race].short : RACES[P.race].name}`, tx, 20, { size: compact ? 11 : 13, weight: 800, align: al, color: TEAM_COLORS[t], maxWidth: w });
     const k = sideInfo(s, g.team, t), q = k.known ? '≥' : '';
-    const army = k.army.map((n, j) => `${'MRC'[j]}${n}`).join(' ');
-    const line1 = `${q}${k.bases} base${k.bases === 1 ? '' : 's'} · ${q}${k.w} workers · army ${army}${k.gar ? ` +${k.gar}G` : ''}`;
-    txt(b, compact ? `${q}${k.bases}b ${q}${k.w}w ${army}` : line1 + (k.known ? k.age : ''), tx, 37, { size: 11, color: '#c8bca4', align: al, maxWidth: w });
+    const army = k.army.map((n, j) => `${'AGS'[j]}${n}`).join(' ');
+    const line1 = `${q}${k.bases} hub${k.bases === 1 ? '' : 's'} · ${q}${k.w} harvesters · army ${army}${k.gar ? ` +${k.gar}T` : ''}`;
+    txt(b, compact ? `${q}${k.bases} hub ${q}${k.w} harv ${army}` : line1 + (k.known ? k.age : ''), tx, 37, { size: 11, color: '#a4b7c5', align: al, maxWidth: w });
     const line2 = k.known ? 'Tech ? · stance ?' : `Tech ${P.tech} · ${STANCE_NAMES[P.stance]}${g.team < 0 ? ` · bank ${k.bank}/${k.cap} +${k.inc}` : ''}`;
-    if (!compact) txt(b, line2, tx, 52, { size: 11, color: '#a89a80', align: al, maxWidth: w });
+    if (!compact) txt(b, line2, tx, 52, { size: 11, color: '#7f94a6', align: al, maxWidth: w });
   });
   const cx = width / 2;
-  txt(b, `ROUND ${s.round} / ${MAX_ROUNDS} · ${MAPS[s.map].name}`, cx, compact ? 64 : 16, { size: compact ? 10 : 11, weight: 900, align: 'center', color: '#a89a80' });
+  txt(b, `ROUND ${s.round} / ${MAX_ROUNDS} · ${MAPS[s.map].name}`, cx, compact ? 69 : 16, { size: compact ? 10 : 11, weight: 900, align: 'center', color: '#7f94a6' });
   let phase, col;
-  if (s.over) { phase = s.winner < 0 ? 'DRAW' : s.winner === team && g.team >= 0 ? 'VICTORY' : g.team >= 0 ? 'DEFEAT' : `${RACES[s.players[s.winner].race].short.toUpperCase()} WINS`; col = '#ffe3a0'; }
+  if (s.over) { phase = s.winner < 0 ? 'DRAW' : s.winner === team && g.team >= 0 ? 'VICTORY' : g.team >= 0 ? 'DEFEAT' : `${RACES[s.players[s.winner].race].short.toUpperCase()} WINS`; col = '#bfeaff'; }
   else if (s.phase === P_PLAN) { phase = g.team >= 0 && (g.sent || s.players[g.team].committed) ? 'WAITING' : 'YOUR TURN'; col = '#7fe3ff'; }
   else { phase = 'RESOLVING'; col = '#ff9a6a'; }
   txt(b, phase, cx, compact ? 48 : 40, { size: compact ? 15 : 20, weight: 900, align: 'center', color: col });
@@ -513,7 +516,7 @@ function drawTopBar(g, b, width, L) {
     // The other side's status.
     if (g.team >= 0) {
       const foe = s.players[1 - g.team];
-      txt(b, foe.committed ? 'enemy ready ✓' : 'enemy planning…', bx - 8, by + 6, { size: 11, weight: 800, align: 'right', color: foe.committed ? '#80ff90' : '#a89a80' });
+      txt(b, foe.committed ? 'enemy ready ✓' : 'enemy planning…', bx - 8, by + 6, { size: 11, weight: 800, align: 'right', color: foe.committed ? '#80ff90' : '#7f94a6' });
     }
   }
   if (g.kind === 'online' && planning(g) && s.phaseEnd < 0x7fffffff && s.phaseEnd - s.tick < 2 * S) commit(g);
@@ -530,13 +533,13 @@ function drawTimeline(g, b, width, L) {
   const s = g.sess.state, D = disp(g), sh = D.show;
   if (s.phase !== P_RESOLVE || !sh || s.over) return;
   const bw = Math.min(420, width - 40), bx = (width - bw) / 2, by = L.top + 8, len = sh.len / S, T = Math.min(len, D.showT);
-  b.rect(bx - 8, by - 4, bw + 16, 34, '#17130ed8', 8);
+  b.rect(bx - 8, by - 4, bw + 16, 34, '#070c12d8', 3);
   const parts = [['Cards', sh.cards], ['March', sh.move], ['Battle', sh.fight], ['Economy', sh.econ]];
   for (const [name, [a, c]] of parts) {
     if (c <= a) continue;
     const x0 = bx + (a / sh.len) * bw, x1 = bx + Math.min(1, c / sh.len) * bw, on = T * S >= a && T * S < c;
-    b.rect(x0 + 1, by + 14, Math.max(2, x1 - x0 - 2), 8, on ? '#e0ac3c' : '#4a3e2e', 3);
-    if (x1 - x0 > 40) txt(b, name, (x0 + x1) / 2, by + 11, { size: 9, weight: 900, align: 'center', color: on ? '#ffe3a0' : '#a89a80' });
+    b.rect(x0 + 1, by + 14, Math.max(2, x1 - x0 - 2), 8, on ? '#35bce0' : '#233a4c', 3);
+    if (x1 - x0 > 40) txt(b, name, (x0 + x1) / 2, by + 11, { size: 9, weight: 900, align: 'center', color: on ? '#bfeaff' : '#7f94a6' });
   }
   b.rect(bx + (T / len) * bw - 1, by + 10, 2, 16, '#ffffff');
   const quiet = !sh.fights && !sh.moves;
@@ -546,17 +549,17 @@ function drawTimeline(g, b, width, L) {
 function drawEconomy(g, b, width, height, L) {
   const s = g.sess.state, me = myPlayer(g), plan = planning(g);
   const chk = planCheck(s, g.team, g.plan), ap = plan ? chk.ap : me.ap, bp = buildPlan(s, g.team);
-  const want = [bp.wantProd ? `${bp.wantProd} production` : '', bp.wantBar ? `${bp.wantBar} barracks` : ''].filter(Boolean).join(', ');
+  const want = [bp.wantProd ? `${bp.wantProd} fabricator${bp.wantProd > 1 ? 's' : ''}` : '', bp.wantBar ? `${bp.wantBar} ${bp.wantBar > 1 ? 'foundries' : 'foundry'}` : ''].filter(Boolean).join(', ');
   const bw = L.compact ? 150 : 200, bx = 12, by = L.compact ? L.top + 40 : L.handTop - 110;
-  b.rect(bx, by, bw, 74, '#17130ee0', 8);
-  b.rectOutline(bx, by, bw, 74, '#e8c87a33', 1, 8);
-  b.circle(bx + 16, by + 17, 7, '#5fd0e0');
-  txt(b, `${me.bank}`, bx + 28, by + 23, { size: 18, weight: 900, color: '#9ff0ff' });
-  txt(b, `/${bankCap(s, g.team)}  +${incomeOf(s, g.team)}/round`, bx + 30 + String(me.bank).length * 11, by + 22, { size: 11, weight: 800, color: '#a8c8d0' });
-  txt(b, `Tech ${me.tech} · ${STANCE_NAMES[me.stance]}`, bx + 10, by + 42, { size: 11, weight: 800, color: '#c8bca4', maxWidth: bw - 20 });
-  txt(b, 'ACTIONS', bx + 10, by + 63, { size: 9, weight: 900, color: '#a89a80' });
-  for (let i = 0; i < Math.max(ap, ECON.actions); i++) b.rect(bx + 62 + i * 15, by + 52, 11, 15, i < ap ? '#e0ac3c' : '#3a3024', 3);
-  if (want) txt(b, `Building: ${want}`, bx + 10, by - 6, { size: 10.5, weight: 800, color: '#ffe3a0', maxWidth: bw + 60 });
+  b.rect(bx, by, bw, 74, '#070c12e0', 3);
+  b.rectOutline(bx, by, bw, 74, '#4fb6d833', 1, 3);
+  b.circle(bx + 16, by + 17, 7, '#3fe0c0');
+  txt(b, `${me.bank}`, bx + 28, by + 23, { size: 18, weight: 900, color: '#8ff5e0' });
+  txt(b, `/${bankCap(s, g.team)}  +${incomeOf(s, g.team)}/round`, bx + 30 + String(me.bank).length * 11, by + 22, { size: 11, weight: 800, color: '#8fc4bc' });
+  txt(b, `Tech ${me.tech} · ${STANCE_NAMES[me.stance]}`, bx + 10, by + 42, { size: 11, weight: 800, color: '#a4b7c5', maxWidth: bw - 20 });
+  txt(b, 'ACTIONS', bx + 10, by + 63, { size: 9, weight: 900, color: '#7f94a6' });
+  for (let i = 0; i < Math.max(ap, ECON.actions); i++) b.rect(bx + 62 + i * 15, by + 52, 11, 15, i < ap ? '#35bce0' : '#172633', 3);
+  if (want) txt(b, `Building: ${want}`, bx + 10, by - 6, { size: 10.5, weight: 800, color: '#bfeaff', maxWidth: bw + 60 });
 }
 
 /** The deck, draw and discard piles on the right; click one to look through it. */
@@ -571,12 +574,12 @@ function drawPiles(g, b, width, height, L) {
     const layers = Math.min(4, Math.ceil(n / 4));
     for (let k = layers; k >= 0; k--) {
       if (key === 'discard' && n && k === 0) { drawCardFace(b, CARDS[me.discard[me.discard.length - 1]], x, y, pw, ph, { race: me.race }); continue; }
-      if (n || k === 0) drawCardBack(b, x - k * 1.5, y - k * 2, pw, ph, key === 'deck' ? RACE_FRAME[me.race] : n ? '#c8962a' : '#4a3e2e');
+      if (n || k === 0) drawCardBack(b, x - k * 1.5, y - k * 2, pw, ph, key === 'deck' ? RACE_FRAME[me.race] : n ? '#1d8fb4' : '#233a4c');
     }
-    if (over) b.rectOutline(x - 3, y - 3, pw + 6, ph + 6, '#ffe3a0', 2, 9);
-    b.circle(x + pw, y + ph, 12, '#e0ac3c');
-    txt(b, String(n), x + pw, y + ph + 5, { size: 12, weight: 900, align: 'center', color: '#1b1408' });
-    txt(b, label, x + pw / 2, y + ph + 16, { size: 9, weight: 900, align: 'center', color: '#c8bca4' });
+    if (over) b.rectOutline(x - 3, y - 3, pw + 6, ph + 6, '#bfeaff', 2, 3);
+    b.circle(x + pw, y + ph, 12, '#35bce0');
+    txt(b, String(n), x + pw, y + ph + 5, { size: 12, weight: 900, align: 'center', color: '#03131b' });
+    txt(b, label, x + pw / 2, y + ph + 16, { size: 9, weight: 900, align: 'center', color: '#a4b7c5' });
     if (over && p.pressed) { g.pile = g.pile === key ? null : key; g.pileFresh = true; }
   });
 }
@@ -597,11 +600,11 @@ function drawHand(g, b, width, height, L) {
   const dragging = g.drag && g.drag.moved;
   if (shown && g.team >= 0) {
     const hot = dragging && g.drag.from === 'hand' && p.y < L.handTop - 20;
-    b.rect(zone.x, zone.y, zone.w, zone.h, hot ? '#e0ac3c30' : '#0c0a0848', 14);
-    b.rectOutline(zone.x, zone.y, zone.w, zone.h, hot ? '#ffe3a0' : '#e8c87a55', hot ? 2 : 1, 14);
-    if (!L.compact) txt(b, plan ? 'PLAY ZONE' : 'PLAYED — waiting for the other side', zone.x + 12, zone.y - 6, { size: 10, weight: 900, color: '#c8bca4' });
-    if (!g.plan.length && plan) txt(b, 'Drag cards here (or click them) to play', width / 2, zy + zh / 2 + 5, { size: 13, weight: 700, align: 'center', color: '#efe6d2aa' });
-    for (let k = g.plan.length; k < slots; k++) b.rectOutline(zx + 14 + k * (zw + gap), zy, zw, zh, '#e8c87a22', 1, 9);
+    b.rect(zone.x, zone.y, zone.w, zone.h, hot ? '#35bce030' : '#04080c48', 3);
+    b.rectOutline(zone.x, zone.y, zone.w, zone.h, hot ? '#bfeaff' : '#4fb6d855', hot ? 2 : 1, 3);
+    if (!L.compact) txt(b, plan ? 'PLAY ZONE' : 'PLAYED — waiting for the other side', zone.x + 12, zone.y - 6, { size: 10, weight: 900, color: '#a4b7c5' });
+    if (!g.plan.length && plan) txt(b, L.compact ? 'Drag cards here' : 'Drag cards here (or click them) to play', width / 2, zy + zh / 2 + 5, { size: 13, weight: 700, align: 'center', color: '#dbe7efaa' });
+    for (let k = g.plan.length; k < slots; k++) b.rectOutline(zx + 14 + k * (zw + gap), zy, zw, zh, '#4fb6d822', 1, 3);
     // Undo and End turn.
     let ux = zone.x - 108, uw = 96, ex = zone.x + zone.w + 12, ew = 120, byy = zy + zh / 2 - 22;
     if (ux < 8 || ex + ew > width - L.pileW - 24) { ux = 6; uw = zone.x - 12; ex = zone.x + zone.w + 6; ew = width - ex - 6; }
@@ -619,7 +622,7 @@ function drawHand(g, b, width, height, L) {
     const all = mine.length + theirs, zx2 = (width - (all * (zw * 0.8 + 10) - 10)) / 2, ww = zw * 0.8, hh = zh * 0.8;
     mine.forEach((pl, i) => drawCardFace(b, CARDS[pl.card], zx2 + i * (ww + 10), zy, ww, hh, { race: me.race, err: pl.ok ? '' : 'fizzled', dim: a < 0.5 }));
     for (let i = 0; i < theirs; i++) drawCardBack(b, zx2 + (mine.length + i) * (ww + 10), zy, ww, hh, TEAM_COLORS[1 - g.team]);
-    if (all) txt(b, `You played ${mine.length} · the enemy played ${theirs}`, width / 2, zy - 8, { size: 12, weight: 800, align: 'center', color: '#efe6d2' });
+    if (all) txt(b, `You played ${mine.length} · the enemy played ${theirs}`, width / 2, zy - 8, { size: 12, weight: 800, align: 'center', color: '#dbe7ef' });
   }
   // Targets: the zone slots for planned cards, a fan for the rest.
   const target = new Array(n);
@@ -682,13 +685,14 @@ function drawHand(g, b, width, height, L) {
   };
   const dragI = g.drag && g.drag.moved ? g.drag.i : -1;
   for (const i of handIdx) if (i !== over && i !== dragI) drawOne(i);
-  if (over >= 0 && over !== dragI) drawOne(over, plan ? '#ffe3a0' : '');
-  if (s.phase === P_PLAN) for (const pl of g.plan) if (pl.hand !== dragI) drawOne(pl.hand, '#e0ac3c');
-  if (dragI >= 0) drawOne(dragI, '#ffe3a0');
+  if (over >= 0 && over !== dragI) drawOne(over, plan ? '#bfeaff' : '');
+  if (s.phase === P_PLAN) for (const pl of g.plan) if (pl.hand !== dragI) drawOne(pl.hand, '#35bce0');
+  if (dragI >= 0) drawOne(dragI, '#bfeaff');
 }
 const zs = (L) => L.zw / L.cw;
 
 function drawMessages(g, b, width, height, top) {
+  if (width < 700) top += 66;   // clear of the economy panel
   const now = app.time;
   g.msgs = g.msgs.filter((m) => now - m.t < 8);
   g.msgs.slice(-4).forEach((m, i) => {
@@ -706,10 +710,10 @@ function tip(b, name, lines, color, px, py, width) {
   }
   const h = 26 + wrapped.length * 16;
   const x = Math.min(px + 16, width - w - 8), y = py + 18;
-  b.rect(x, y, w, h, '#17130ef0', 6);
-  b.rectOutline(x, y, w, h, color, 1, 6);
+  b.rect(x, y, w, h, '#070c12f0', 3);
+  b.rectOutline(x, y, w, h, color, 1, 3);
   txt(b, name, x + 10, y + 18, { size: 13, weight: 800, color, maxWidth: w - 20 });
-  wrapped.forEach((l, i) => txt(b, l, x + 10, y + 36 + i * 16, { size: 11, color: '#e8dcc4' }));
+  wrapped.forEach((l, i) => txt(b, l, x + 10, y + 36 + i * 16, { size: 11, color: '#cddbe5' }));
 }
 
 /** Looking through a pile: the whole deck (where each card is now), the draw pile (sorted: its order is hidden), the discard. */
@@ -718,8 +722,8 @@ function drawPile(g, b, width, height) {
   g.overHud = true;
   b.rect(0, 0, width, height, '#000000c8');
   const title = { deck: `YOUR DECK — ${me.deck.length + me.hand.length + me.discard.length} cards`, draw: `DRAW PILE — ${me.deck.length} cards (shown sorted; the order is hidden)`, discard: `DISCARD PILE — ${me.discard.length} cards (shuffled back in when the draw pile runs out)` }[g.pile];
-  txt(b, title, width / 2, 44, { size: 17, weight: 900, align: 'center', color: '#ffe3a0', maxWidth: width - 40 });
-  txt(b, 'Click anywhere or press Esc to close · Tab: deck', width / 2, 64, { size: 11, align: 'center', color: '#a89a80' });
+  txt(b, title, width / 2, 44, { size: 17, weight: 900, align: 'center', color: '#bfeaff', maxWidth: width - 40 });
+  txt(b, 'Click anywhere or press Esc to close · Tab: deck', width / 2, 64, { size: 11, align: 'center', color: '#7f94a6' });
   let list;
   if (g.pile === 'deck') list = [...me.hand.map((c) => [c, 'hand']), ...me.deck.map((c) => [c, 'draw']), ...me.discard.map((c) => [c, 'discard'])].sort((a, c) => a[0] - c[0]);
   else if (g.pile === 'draw') list = [...me.deck].sort((a, c) => a - c).map((c) => [c, '']);
@@ -730,9 +734,9 @@ function drawPile(g, b, width, height) {
   list.forEach(([ci, where], i) => {
     const x = x0 + (i % per) * (w2 + 10), y = 84 + Math.floor(i / per) * (h2 + 22);
     drawCardFace(b, CARDS[ci], x, y, w2, h2, { race: me.race, dim: where === 'discard' });
-    if (where) txt(b, where.toUpperCase(), x + w2 / 2, y + h2 + 13, { size: 9, weight: 900, align: 'center', color: where === 'hand' ? '#ffe3a0' : '#a89a80' });
+    if (where) txt(b, where.toUpperCase(), x + w2 / 2, y + h2 + 13, { size: 9, weight: 900, align: 'center', color: where === 'hand' ? '#bfeaff' : '#7f94a6' });
   });
-  if (!list.length) txt(b, 'Empty', width / 2, height / 2, { size: 16, align: 'center', color: '#a89a80' });
+  if (!list.length) txt(b, 'Empty', width / 2, height / 2, { size: 16, align: 'center', color: '#7f94a6' });
   if (p.pressed && !g.pileFresh) g.pile = null;
   g.pileFresh = false;
 }
@@ -743,7 +747,7 @@ function drawOver(g, width, height) {
   void width; void height;
   ui.panel('over', { w: 360, title }, () => {
     const P = s.players;
-    const why = { taken: 'The main base was taken.', razed: 'Every base was razed.', rounds: 'Out of rounds: decided on what was left.', left: 'A side surrendered.' }[s.why] || '';
+    const why = { taken: 'The main hub was taken.', razed: 'Every hub was destroyed.', rounds: 'Out of rounds: decided on what was left.', left: 'A side surrendered.' }[s.why] || '';
     if (why) ui.label(why, { size: 13 });
     ui.label(`Round ${s.round}. Kills ${P[0].kills} – ${P[1].kills}. Mined ${P[0].mined} – ${P[1].mined}. Cards played ${P[0].played} – ${P[1].played}.`, { dim: true, size: 13 });
     if (g.result && g.result.reason === 'disputed') ui.label('The players disagreed on the result.', { dim: true, size: 12 });
@@ -767,8 +771,8 @@ function gameMenu(g) {
 function drawTitle(width, y) {
   const b = app.batch;
   txt(b, 'MUSTER', width / 2 + 4, y + 5, { size: 64, weight: 900, align: 'center', color: '#00000088' });
-  txt(b, 'MUSTER', width / 2, y, { size: 64, weight: 900, align: 'center', color: '#e0ac3c' });
-  txt(b, 'Grow an economy · set your army\'s stance with cards · take the enemy main', width / 2, y + 34, { size: 16, align: 'center', color: '#efe6d2' });
+  txt(b, 'MUSTER', width / 2, y, { size: 64, weight: 900, align: 'center', color: '#35bce0' });
+  txt(b, 'Grow an economy · set your army\'s stance with cards · take the enemy hub', width / 2, y + 34, { size: 16, align: 'center', color: '#dbe7ef' });
 }
 
 const roomList = new RoomList(client, { kinds: ['duel'] });
@@ -810,11 +814,11 @@ function racePicker(current, allowRandom = false) {
   for (let i = 0; i < n; i++) {
     const x = r.x + i * (w + 8), on = current === i;
     const over = p.x >= x && p.x < x + w && p.y >= r.y && p.y < r.y + r.h;
-    b.rect(x, r.y, w, r.h, on ? '#4a3e2e' : over ? '#3a3024' : '#231d15', 8);
-    b.rectOutline(x, r.y, w, r.h, on ? RACE_FRAME[i] : '#e8c87a33', on ? 2 : 1, 8);
+    b.rect(x, r.y, w, r.h, on ? '#233a4c' : over ? '#172633' : '#0d161f', 3);
+    b.rectOutline(x, r.y, w, r.h, on ? RACE_FRAME[i] : '#4fb6d833', on ? 2 : 1, 3);
     [0, 1, 2].forEach((k) => portraits.draw(b, i, `u${k}`, x + w * (0.08 + k * 0.28), r.y + 6, w * 0.3, 84));
     txt(b, RACES[i].name, x + w / 2, r.y + 104, { size: 13, weight: 800, align: 'center', color: RACE_FRAME[i] });
-    txt(b, on ? 'selected' : '', x + w / 2, r.y + 122, { size: 10, align: 'center', color: '#a89a80' });
+    txt(b, on ? 'selected' : '', x + w / 2, r.y + 122, { size: 10, align: 'center', color: '#7f94a6' });
     if (over && input.pressed('Mouse0')) out = i;
   }
   if (current >= 0) ui.label(RACES[current].blurb, { dim: true, size: 12 });
@@ -853,8 +857,8 @@ function soloScreen() {
 /** The deck builder: the race's pool on top (click to add), your 15 below (click to remove). */
 function deckScreen(width, height) {
   const b = app.batch, p = input.pointer, r = deckEdit.race, deck = decks[r];
-  b.rect(0, 0, width, height, '#0d0b08f4');
-  txt(b, 'DECK BUILDER', width / 2, 36, { size: 22, weight: 900, align: 'center', color: '#ffe3a0' });
+  b.rect(0, 0, width, height, '#04070bf4');
+  txt(b, 'DECK BUILDER', width / 2, 36, { size: 22, weight: 900, align: 'center', color: '#bfeaff' });
   // Race tabs.
   RACES.forEach((rc, i) => {
     if (hudButton(b, null, { x: width / 2 - 225 + i * 154, y: 48, w: 146, h: 30 }, rc.short, { primary: i === r, size: 13 })) deckEdit.race = i;
@@ -869,19 +873,19 @@ function deckScreen(width, height) {
   pool.forEach((ci, i) => {
     const x = x0 + (i % per) * (cw + 8), yy = y + Math.floor(i / per) * (ch + 8), n = count(ci), rr = { x, y: yy, w: cw, h: ch };
     const over = inside(p, rr), full = n >= ECON.maxCopies || deck.length >= ECON.deckSize;
-    drawCardFace(b, CARDS[ci], x, yy, cw, ch, { race: r, count: n, glow: over && !full ? '#ffe3a0' : '', dim: full && !n });
+    drawCardFace(b, CARDS[ci], x, yy, cw, ch, { race: r, count: n, glow: over && !full ? '#bfeaff' : '', dim: full && !n });
     if (over && p.pressed && !full) { deck.push(ci); deck.sort((a, c) => a - c); saveDeck(r); sfx.card(); }
   });
   y += Math.ceil(pool.length / per) * (ch + 8) + 10;
   // The deck as a list.
-  txt(b, 'YOUR DECK (click to remove)', x0, y + 10, { size: 11, weight: 900, color: '#a89a80' });
+  txt(b, 'YOUR DECK (click to remove)', x0, y + 10, { size: 11, weight: 900, color: '#7f94a6' });
   y += 18;
   const uniq = [...new Set(deck)], colW = 180, cols = Math.max(1, Math.floor((width - 2 * x0) / colW));
   uniq.forEach((ci, i) => {
     const x = x0 + (i % cols) * colW, yy = y + Math.floor(i / cols) * 22, rr = { x, y: yy, w: colW - 8, h: 20 };
     const over = inside(p, rr);
-    b.rect(rr.x, rr.y, rr.w, rr.h, over ? '#4a3e2e' : '#231d15', 5);
-    txt(b, `${count(ci)}× ${CARDS[ci].name}`, x + 8, yy + 15, { size: 12, weight: 700, color: CARDS[ci].race >= 0 ? RACE_FRAME[CARDS[ci].race] : '#efe6d2' });
+    b.rect(rr.x, rr.y, rr.w, rr.h, over ? '#233a4c' : '#0d161f', 3);
+    txt(b, `${count(ci)}× ${CARDS[ci].name}`, x + 8, yy + 15, { size: 12, weight: 700, color: CARDS[ci].race >= 0 ? RACE_FRAME[CARDS[ci].race] : '#dbe7ef' });
     if (over && p.pressed) { deck.splice(deck.indexOf(ci), 1); saveDeck(r); sfx.cancel(); }
   });
   const by = height - 52;
@@ -942,14 +946,14 @@ function lobbyScreen() {
 function howScreen(onBack) {
   ui.panel('how', { w: 720, title: 'How to Play' }, () => {
     const L = (t) => ui.label(t, { size: 13, dim: true });
-    L('Win by taking the enemy main base, or by razing every base they have. The map is a dozen or so regions; each turn both commanders plan with cards, then the round resolves at once and both see what happened.');
-    L('The economy runs itself and is the only thing that spends. Workers mine 1 resource each on a base region (up to its slots, until the region runs dry). Each round it first builds toward its targets, then each production building makes a worker (1) and each barracks an army unit (2, taking turns between the types your tech allows). Resources past what you can hold build stores.');
-    L('Cards are orders: they cost nothing and pick no targets. Each gives you something now or changes a behaviour. Stances — Advance, Retreat, Harass, Regroup — set what your whole army does every round until you play another (the same one again is a forced march: two regions). Expand and Amass raise how many production buildings and barracks your economy keeps; it builds them itself as soon as it can pay (3 and 5), founding a new base when your bases are full. Fortify adds a garrison that never leaves your main; Tech unlocks ranged at 1 and cavalry at 2.');
-    L('Armies move one region a round. Where both sides stand on a region they fight: melee beats cavalry, cavalry beats ranged, ranged beats melee — each unit kills 2 of the type it beats first, then the rest trade evenly. A side left with no forces on a region loses its workers and buildings there.');
-    L('Fog of war: you see regions where you have something, and the ones next to them. Elsewhere you see what you saw last, and when. Scout sends a runner to the enemy main; Watchers leave a hidden lookout.');
-    L(`Your deck: ${ECON.deckSize} cards from your race's pool, at most ${ECON.maxCopies} of each (Decks on the menu). Each round you draw ${ECON.hand} and may play ${ECON.actions}; cards marked NO ACT take none. Both plans resolve one card each in turn; only a tactic whose units are gone by then fizzles. You see how many cards the enemy played, not which.`);
-    L('Each turn lasts up to a minute and ends as soon as both sides are ready. The round then plays out in at most 15 seconds: quiet rounds of mining and building flash by, battles take longer.');
-    L('Controls: drag a card from your hand up into the play zone (or click it, or press 1–9); drag it back down or click it to take it back · Undo (Backspace) takes back the last · End turn (Enter) · the piles on the right show your whole deck, the draw pile and the discard (Tab: deck) · drag, WASD or arrows to pan, wheel to zoom, C to re-centre · rest on a tile (or hold Shift) for details.');
+    L('Win by taking the enemy main hub, or by destroying every hub they have. The map is a dozen or so regions; each turn both commanders plan with cards, then the round resolves at once and both see what happened.');
+    L('The economy runs itself and is the only thing that spends. Harvesters cut 1 flux each on a hub region (up to its room, until the field runs dry). Each round the economy first builds toward its targets, then each fabricator makes a harvester (1) and each foundry an army unit (2, taking turns between the types your tech allows). Flux past what you can hold builds silos.');
+    L('Cards are orders: they cost nothing and pick no targets. Each gives you something now or changes a behaviour. Stances — Advance, Retreat, Harass, Regroup — set what your whole army does every round until you play another (the same one again is a forced march: two regions). Expand and Amass raise how many fabricators and foundries your economy keeps; it builds them itself as soon as it can pay (3 and 5), founding a new hub when your hubs are full. Fortify adds turrets that never leave your main; Tech unlocks gunners at 1 and striders at 2.');
+    L('Armies move one region a round. Where both sides stand on a region they fight: assault beats striders, striders beat gunners, gunners beat assault — each unit kills 2 of the type it beats first, then the rest trade evenly. A side left with no forces on a region loses its harvesters and buildings there. Labels on the map: A assault, G gunners, S striders, T turrets.');
+    L('Fog of war: you see regions where you have something, and the ones next to them. Elsewhere you see what you saw last, and when. A Recon Drone flies to the enemy main; a Listening Post stays hidden and keeps watch.');
+    L(`Your deck: ${ECON.deckSize} cards from your race's pool, at most ${ECON.maxCopies} of each (Decks on the menu). Each round you draw ${ECON.hand} and may play ${ECON.actions}; cards marked FREE take none. Both plans resolve one card each in turn; only a tactic whose units are gone by then fizzles. You see how many cards the enemy played, not which.`);
+    L('Each turn lasts up to a minute and ends as soon as both sides are ready. The round then plays out in at most 15 seconds: quiet rounds of harvesting and building flash by, battles take longer.');
+    L('Controls: drag a card from your hand up into the play zone (or click it, or press 1–9); drag it back down or click it to take it back · Undo (Backspace) takes back the last · End turn (Enter) · the piles on the right show your whole deck, the draw pile and the discard (Tab: deck) · drag, WASD or arrows to pan, wheel to zoom, C to re-centre · rest on a region (or hold Shift) for details.');
     if (ui.button('Back') || ui.back()) onBack();
   });
 }
@@ -970,7 +974,7 @@ function attractFrame(width, height, dt) {
   if (!attract || (attract.sess.state.over && attract.sess.state.tick > (attract.overAt ||= attract.sess.state.tick + 200))) { if (attract) attract.sess.dispose(); startAttract(); }
   gameFrame(attract, width, height, dt, false);
   app.batch.resetTransform();
-  app.batch.rect(0, 0, width, height, '#0a0806a0');
+  app.batch.rect(0, 0, width, height, '#020406a0');
 }
 
 /** @type {any} */ (window).__muster = { client, get G() { return G; }, get screen() { return screen; }, go: (v) => { screen = v; }, startSolo, startWatch, solo, decks, encode, app };

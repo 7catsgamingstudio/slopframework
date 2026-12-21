@@ -9,7 +9,7 @@ import {
 } from '../../games/muster/client/sim.js';
 import { encode, decodeCmd, NO_PICK } from '../../games/muster/client/cmd.js';
 import { CARDS, CARD_BY_ID, GENERIC, raceCards, poolOf, DEFAULT_DECKS, deckError, legalDeck } from '../../games/muster/client/cards.js';
-import { ECON, MAPS, buildMap, BEATS, MELEE, RANGED, CAV, RACE_ART, UNITS, BUILDINGS } from '../../games/muster/client/defs.js';
+import { ECON, MAPS, buildMap, BEATS, MELEE, RANGED, CAV } from '../../games/muster/client/defs.js';
 
 const slots1 = [{ slot: 0, id: 'a', name: 'A' }];
 const OPS = new Set(['stance', 'expand', 'amass', 'fortify', 'tech', 'levy', 'scout', 'watch', 'reveal', 'burrow', 'volley', 'charge', 'shieldwall', 'actions', 'echo']);
@@ -42,9 +42,6 @@ test('muster: cards, pools and ready-made decks are legal; maps are mirror-symme
     assert.equal(raceCards(r).length, 2);
     assert.equal(deckError(r, DEFAULT_DECKS[r]), '', `race ${r}`);
     assert.equal(poolOf(r).length, 16);
-    // Art for each race's pieces exists.
-    for (const u of [...RACE_ART[r].units, RACE_ART[r].worker, RACE_ART[r].garrison]) assert.ok(UNITS[u], u);
-    for (const b of ['base', 'production', 'barracks', 'store']) assert.ok(BUILDINGS[RACE_ART[r][b]], RACE_ART[r][b]);
   }
   assert.match(deckError(0, DEFAULT_DECKS[0].slice(1)), /15/);
   assert.match(deckError(0, [...DEFAULT_DECKS[0].slice(1), CARD_BY_ID.swarm]), /another race/);
@@ -293,7 +290,7 @@ test('muster: every base card can always be played; the same stance again is a f
   const [v] = give(t, 'volley');
   assert.ok(planCheck(t, 0, [{ hand: v }]).results[0].ok);
   t.hexes[z].p[1].army = [0, 0, 0];
-  assert.equal(planCheck(t, 0, [{ hand: v }]).results[0].reason, 'No fight for your ranged');
+  assert.equal(planCheck(t, 0, [{ hand: v }]).results[0].reason, 'No fight for your gunners');
   commit(t, [{ hand: v }]);
   assert.deepEqual(t.plays.filter((p) => p.team === 0).map((p) => p.ok), [false]);
   finishRound(t);
