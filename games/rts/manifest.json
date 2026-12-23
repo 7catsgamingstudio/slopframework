@@ -1,0 +1,8 @@
+{
+  "name": "rts",
+  "title": "Untitled RTS",
+  "description": "1v1 real-time strategy, played in its own desktop program. There is nothing to play in the browser.",
+  "players": "2",
+  "port": 8209,
+  "color": "#2fb8ac"
+}
