@@ -54,8 +54,11 @@ jobs:
           TARGET: ${{ secrets.DEPLOY_TARGET }}
           PORT: ${{ vars.DEPLOY_SSH_PORT || '22' }}
         run: |
-          test -n "$KEY" && test -n "$KNOWN_HOSTS" && test -n "$TARGET" || {
-            echo "::error::set the DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS and DEPLOY_TARGET secrets"; exit 1; }
+          missing=""
+          test -n "$KEY" || missing="$missing DEPLOY_SSH_KEY"
+          test -n "$KNOWN_HOSTS" || missing="$missing DEPLOY_KNOWN_HOSTS"
+          test -n "$TARGET" || missing="$missing DEPLOY_TARGET"
+          test -z "$missing" || { echo "::error::missing or empty secrets:$missing"; exit 1; }
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts

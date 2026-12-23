@@ -45,7 +45,9 @@ cd client && npm install && npm test && npm run typecheck
 deploy/deploy.sh user@your-vm
 ```
 
-`deploy.sh` runs `deploy/build.sh`. That builds static Linux binaries into `dist/`, assembles the static site, and generates `games.json` and the nginx locations from each `games/*/manifest.json`. It then streams the result to `/srv/slop` over a single SSH connection (one password prompt; only `tar` is needed on the VM) and runs `start.sh restart` on the VM. `data/` and `logs/` survive redeploys.
+`deploy.sh` runs `deploy/build.sh`. That builds static Linux binaries into `dist/`, assembles the static site, and generates `games.json` and the nginx locations from each `games/*/manifest.json`. It then streams the result to `/srv/slop` over a single SSH connection (one password prompt; only `tar` is needed on the VM) and runs `start.sh update` on the VM. `data/` and `logs/` survive redeploys.
+
+Only servers whose binary or port changed are restarted; the rest keep running with their matches. A change to one game's client files restarts nothing, one to its server code restarts that game, and one to shared code (`server/`, `go.mod`, a newer Go) restarts every server that uses it. To restart everything, run `/srv/slop/start.sh restart` on the VM.
 
 ### Deploy from GitHub Actions
 
@@ -58,7 +60,8 @@ ssh-keygen -t ed25519 -N "" -C "slop-deploy" -f ~/.ssh/slop_deploy
 ssh-copy-id -i ~/.ssh/slop_deploy.pub user@your-vm
 # 3. Store the secrets in the repository.
 gh secret set DEPLOY_SSH_KEY --repo PlainSight/slopframework < ~/.ssh/slop_deploy
-ssh-keyscan your-vm | gh secret set DEPLOY_KNOWN_HOSTS --repo PlainSight/slopframework
+#    The scan must print key lines; if it prints nothing, the secret would be empty.
+ssh-keyscan your-vm | tee /dev/stderr | gh secret set DEPLOY_KNOWN_HOSTS --repo PlainSight/slopframework
 gh secret set DEPLOY_TARGET --repo PlainSight/slopframework --body "user@your-vm"
 # Optional, only if not the defaults (/srv/slop, port 22, amd64):
 gh variable set DEPLOY_ROOT --repo PlainSight/slopframework --body "/srv/slop"

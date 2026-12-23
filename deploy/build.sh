@@ -27,12 +27,14 @@ rm -rf "$OUT"
 SITE="$OUT/www/games"   # served at /games/
 mkdir -p "$OUT/bin" "$SITE/lib" "$OUT/nginx"
 
+# No VCS stamp: a server whose code did not change must build to the same bytes,
+# because start.sh update restarts only the ones that differ.
 echo "building binaries ($GOOS/$GOARCH)"
-go build -trimpath -ldflags="-s -w" -o "$OUT/bin/identity" ./cmd/identity
+go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$OUT/bin/identity" ./cmd/identity
 for dir in games/*/; do
   name="$(basename "$dir")"
   if [ -d "cmd/$name" ]; then
-    go build -trimpath -ldflags="-s -w" -o "$OUT/bin/$name" "./cmd/$name"
+    go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$OUT/bin/$name" "./cmd/$name"
   else
     echo "warning: games/$name has no cmd/$name; no server binary built" >&2
   fi

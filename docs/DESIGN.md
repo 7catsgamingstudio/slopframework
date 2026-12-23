@@ -26,7 +26,7 @@ with AI assistance ("vibe coded"). It provides:
 | Rooms | Match-based, in memory, one goroutine per room (actor model). |
 | Directory | Static `games.json`, built from each game's `manifest.json` by the deploy script. Each game server exposes `/status` for live counts. |
 | URL layout | One domain, everything under `/games/` so it can share a site: `/games/` directory, `/games/lib/slop/` client library, `/games/id/` identity, `/games/<name>/` static game, `/games/<name>/ws` + `/status` game server. Deployed as an nginx snippet included in an existing server block. Client code uses relative paths (`siteURL()`). |
-| Deployment | One VM. `deploy/build.sh` produces `dist/`; scp/rsync it over; `deploy/start.sh` runs the binaries. nginx serves static files and proxies the rest. |
+| Deployment | One VM. `deploy/build.sh` produces `dist/`; scp/rsync it over; `deploy/start.sh` runs the binaries, and on a deploy restarts only the servers whose program changed. nginx serves static files and proxies the rest. |
 | SQLite | `modernc.org/sqlite` (pure Go), WAL, `user_version`-based migrations. |
 | Rendering | Raw WebGL2. 2D sprite/shape batch (first class) + simple 3D renderer (meshes, instancing, fog, lambert) + fullscreen shader passes. |
 | UI | Immediate mode, drawn in WebGL, themeable. The single DOM exception is a hidden `<input>` used for text entry (mobile keyboards, IME, paste, password managers). |
