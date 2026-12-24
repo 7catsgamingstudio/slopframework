@@ -5,7 +5,8 @@ The module in `games/rts/` and `cmd/rts/` is under the MIT licence (the `LICENSE
 ## New in this version
 
 - **A missing player's place is held.** When a connection drops, the match freezes instead of ending, and the
-  player can come back into it.
+  player can come back into it. The one who waits may end the match and win after 60 s, or once the other one's
+  absences in that match add up to 2 minutes.
 - **Chat and pings** are passed from one player to the other.
 
 Both work only between copies of the game that have them too. Older copies are served as before, so this update can
@@ -30,12 +31,13 @@ It uses what the framework already has:
 It adds no dependency and changes no file of yours. It listens on `127.0.0.1:8209` behind your web server, reads no
 files of its own and starts no programs. It refuses a WebSocket that comes from another website (the desktop program
 sends no `Origin` header, so there is no origin setting to make). One player's lobby messages are limited to 40 a
-second, and a command over 8192 bytes ends the match.
+second. A command over 8192 bytes ends the match, and so does a player whose commands add up to more than 8 MiB in
+one match, so that the turns kept in memory for a match are at most about 16 MiB (see "Settings").
 
 **Chat and pings** are taken only from the two players of a running match, a frozen one included. A line is at most
-200 characters; of one player's lines, and of their pings, at most 5 pass in any 5 seconds, and the rest are
-dropped. Chat text is passed on and the last 20 lines of a running match are kept in memory, for a player who comes
-back. **It is never written to the log or to the disk.**
+200 characters; of one player's lines, and of their pings, at most 5 are read in any 5 seconds, unusable ones
+included, and the rest are dropped. Chat text is passed on and the last 20 lines of a running match are
+kept in memory, for a player who comes back. **It is never written to the log or to the disk.**
 
 **It stores nothing.** The framework creates `data/rts.db` for it; the module writes nothing into it. Guest accounts
 are your identity service's, as for every game.
@@ -92,19 +94,32 @@ other lines in the file are the framework's own (start, identity key, a slow or 
 |---|---|
 | `finished` | the match was played to its end, by a win, a draw or a surrender |
 | `forfeit` | a match that was holding places ended against one player: they stayed away and the other one ended it (and wins), or they gave up while no turns could carry a surrender |
-| `dropped` | a player's program sent an oversized command; between older copies of the game, also a connection that closed or went silent |
+| `dropped` | a player's program sent an oversized command, or more than 8 MiB of commands in one match; between older copies of the game, also a connection that closed or went silent |
 | `desync` | the two computers' games no longer agreed |
-| `disputed` | the two computers reported different results, or only one reported one |
+| `disputed` | the two computers reported different results, or only one reported one; also when the waiting player ends a match although the missing player's computer had reported that the waiting player did not win it |
 | `refused` | a player's game found at the start that it could not play this match |
 | `abandoned` | nobody was left in the room |
 
 For a problem, the lines around the time it happened are what helps.
 
 **While a player is missing** (both copies of the game being new) no turns flow and the match waits. It does not end
-by itself while the other player is there. After 60 s that player may end it and wins; a player can give up at any
-time. A match that nobody is in ends after 10 minutes. A player who comes back is sent every turn so far, plays them
-again, and play goes on 3 s after that. A pause that a player asks for is the game's own business: turns keep
-flowing and the server does not notice it.
+by itself while the other player is there. After 60 s that player may end it and wins (unless the missing player's
+computer had already reported a result that says otherwise: then nobody wins); a player can give up at any time. A
+match that nobody is in ends after 10 minutes. A player who comes back is sent every turn so far, plays them again,
+and play goes on 3 s after that. A pause that a player asks for is the game's own business: turns keep flowing and
+the server does not notice it.
+
+**Absences add up.** Each new drop starts the 60 s again, but the server also adds up how long each player has been
+missing in one match, and at 2 minutes (`AwayLimit`) the other one may end the match at once. Nothing ends by itself
+then either. Only the time the match stands counts, without the 3 s before turns flow again, and only when it is
+clear whose it is:
+
+- one player is gone and the other one is there: it is the gone player's time;
+- both are there and only one of them had been gone: it is that player's, whose game is catching up, so coming back
+  and never getting ready does not get round the limit (nobody can end a match while the other one is connected);
+- both are gone, or both are back and both had been gone: it counts for neither.
+
+The server sends the waiting player how long is left (the room event `claimWait`), and the game counts that down.
 
 ## Settings
 
@@ -121,11 +136,20 @@ The timings are in `Defaults()` in `games/rts/server/server.go`. `cmd/rts` takes
 | `CloseAfter` | 5 s | how long an ended room stays open |
 | `SyncTimeout` | 2 min | longest that play waits for a returned player who is catching up; after it play goes on |
 | `ClaimAfter` | 60 s | how long a player must be missing before the other one may end the match |
+| `AwayLimit` | 2 min | the same for all absences of one player in one match together |
 | `ReapAfter` | 10 min | how long a match that nobody is in is kept |
 
 Beside these, in the same file: a place is held for at most 24 hours (the framework then surrenders for the missing
 player), and between older copies of the game the 60 s rejoin window the framework is given is never waited out,
 because the match ends at once. A match that is waiting stays in memory with its turns until it ends.
+
+**How much one match can hold.** `match.go` adds up each player's commands, 8 bytes for each beside its own, and ends
+the match as `dropped`, naming that player, above 8 MiB (`maxMatchBytes`). An order to 150 units is about 320 bytes:
+three such orders a second are 3.3 MiB an hour, and it takes over two hours of them to reach the limit. With both
+players at it, the turns are 16 MiB in memory and 21.4 MiB as base64 in the message a returning player is sent; the
+game takes up to 24 MiB. The framework closes a connection when one message takes more than 5 s to write, so a
+return needs a line that carries the turns so far in that time: about 2 MiB after a long ordinary match, and up to
+21.4 MiB if both programs were made to fill the limit.
 
 ## Remove
 

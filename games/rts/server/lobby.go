@@ -501,6 +501,7 @@ func (m *match) start(r *game.Room) {
 		Delay:        m.opts.StartDelay,
 		HashEvery:    HashEvery,
 		RejoinWindow: window,
+		ResumeDelay:  resumeDelay,
 		SyncTimeout:  m.opts.SyncTimeout,
 		Params:       params,
 	})

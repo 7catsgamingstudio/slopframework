@@ -59,6 +59,9 @@ type Options struct {
 	// ClaimAfter is how long a player must have been missing before the waiting player can end the match and
 	// win it (D-01, D-02).
 	ClaimAfter time.Duration
+	// AwayLimit is how long a player may be missing in one match in all: once their absences add up to it, the
+	// waiting player can end the match without waiting for ClaimAfter again (D-01).
+	AwayLimit time.Duration
 	// ReapAfter is how long a match that holds its seats is kept after the last player has gone.
 	ReapAfter time.Duration
 }
@@ -75,7 +78,9 @@ func Defaults() Options {
 		// Two minutes is far more than a long match takes to play again (planning default 3 of phase 8).
 		SyncTimeout: 2 * time.Minute,
 		ClaimAfter:  60 * time.Second,
-		ReapAfter:   10 * time.Minute,
+		// The lead's number: "make it 2 minutes" (2026-12-25).
+		AwayLimit: 2 * time.Minute,
+		ReapAfter: 10 * time.Minute,
 	}
 }
 
@@ -100,6 +105,7 @@ func (o Options) filled() (Options, error) {
 		{"close delay", &o.CloseAfter, d.CloseAfter},
 		{"sync timeout", &o.SyncTimeout, d.SyncTimeout},
 		{"wait before ending a match", &o.ClaimAfter, d.ClaimAfter},
+		{"limit on the time missing in all", &o.AwayLimit, d.AwayLimit},
 		{"wait before closing an empty match", &o.ReapAfter, d.ReapAfter},
 	} {
 		if *t.value < 0 {
@@ -149,6 +155,7 @@ var (
 	_ game.DesyncHandler  = (*match)(nil)
 	_ game.DropHandler    = (*match)(nil)
 	_ game.RejoinHandler  = (*match)(nil)
+	_ game.TickHandler    = (*match)(nil)
 )
 
 // Init prepares a new room.

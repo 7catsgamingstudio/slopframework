@@ -7,8 +7,8 @@ package server
 // The rules of a text are those of cleanChat in packages/client/src/logic/chat.ts (change one, change the other),
 // which says how the two edges of MPX-04, empty and too long, are settled. The game applies them again to what
 // arrives. (Before Go 1.25 unicode.C left out the unassigned code points; a server built with such a Go passes them
-// on and the game takes them out.) Of a player's messages, and of their pings, at most talkCount pass in any
-// talkWindow, and the rest are dropped without a word (D-18).
+// on and the game takes them out.) Of a player's messages, and of their pings, at most talkCount are read in any
+// talkWindow, whether they can be passed on or not, and the rest are dropped without a word (D-18).
 //
 // Nothing anybody says is written to a log or a file. The last chatKept lines are held in memory for as long as
 // the match runs, for a player who returns.
@@ -29,7 +29,7 @@ const (
 	maxTalkBytes = 2000
 	// maxChatRunes is the longest line, in Unicode code points after cleaning.
 	maxChatRunes = 200
-	// talkCount of one kind from one player pass in any talkWindow.
+	// talkCount of one kind from one player are read in any talkWindow.
 	talkCount  = 5
 	talkWindow = 5 * time.Second
 	// chatKept is how many lines a returning player is given again.
@@ -44,7 +44,7 @@ type chatLine struct {
 	Text string `json:"text"`
 }
 
-// talkTimes are when the last talkCount of one kind of one player were passed on, oldest first.
+// talkTimes are when the last talkCount of one kind of one player were read, oldest first.
 type talkTimes [talkCount]time.Time
 
 func (t *talkTimes) free(now time.Time) bool { return now.Sub(t[0]) >= talkWindow }
@@ -96,7 +96,11 @@ func (m *match) speaker(r *game.Room, p *game.Player) int {
 // chat passes a line on. What is over the limit is not even read.
 func (m *match) chat(r *game.Room, p *game.Player, data json.RawMessage) {
 	seat, now := m.speaker(r, p), time.Now()
-	if seat < 0 || !m.talk.chats[seat].free(now) || len(data) > maxTalkBytes {
+	if seat < 0 || !m.talk.chats[seat].free(now) {
+		return
+	}
+	m.talk.chats[seat].take(now)
+	if len(data) > maxTalkBytes {
 		return
 	}
 	var msg struct {
@@ -109,7 +113,6 @@ func (m *match) chat(r *game.Room, p *game.Player, data json.RawMessage) {
 	if !ok {
 		return
 	}
-	m.talk.chats[seat].take(now)
 	line := chatLine{seat, text}
 	m.talk.lines = append(m.talk.lines, line)
 	if len(m.talk.lines) > chatKept {
@@ -121,7 +124,11 @@ func (m *match) chat(r *game.Room, p *game.Player, data json.RawMessage) {
 // ping passes on a place somebody points at, in the units of the simulation.
 func (m *match) ping(r *game.Room, p *game.Player, data json.RawMessage) {
 	seat, now := m.speaker(r, p), time.Now()
-	if seat < 0 || !m.talk.pings[seat].free(now) || len(data) > maxTalkBytes {
+	if seat < 0 || !m.talk.pings[seat].free(now) {
+		return
+	}
+	m.talk.pings[seat].take(now)
+	if len(data) > maxTalkBytes {
 		return
 	}
 	var msg struct {
@@ -131,7 +138,6 @@ func (m *match) ping(r *game.Room, p *game.Player, data json.RawMessage) {
 	if json.Unmarshal(data, &msg) != nil || msg.X == nil || msg.Y == nil || !within(*msg.X, 0, lastPlace) || !within(*msg.Y, 0, lastPlace) {
 		return
 	}
-	m.talk.pings[seat].take(now)
 	r.Broadcast("ping", map[string]any{"slot": seat, "x": *msg.X, "y": *msg.Y})
 }
 
