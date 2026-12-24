@@ -6,8 +6,33 @@ package server
 // desync, and log lines name the room, the turn and the reason, never a player.
 //
 // A match is finished when both games report the same result, or when one does and the other player's surrender
-// stood in a turn and that player is gone. Until this server has said so, a lost connection ends the match with no
-// winner, whatever the games have seen by then.
+// stood in a turn and that player is gone. What a lost connection means depends on the two games.
+//
+// Games below message version holdProto cannot come back (phase 7): until this server has said how the match
+// ended, a lost or silent player ends it with no winner, whatever the games have seen by then.
+//
+// When both games are at least that (D-01), a lost connection does not end the match. The framework holds the
+// seat and stops the turn clock, so both games freeze. The player comes back into the same room, is sent every
+// turn so far, plays them again and says when that is done; play goes on a moment later. A connection that has
+// been silent for Options.Silence is closed by the server and then counts as lost like any other, so a pulled
+// cable freezes the match too. Such a match still ends on reports, refusals, surrenders and desyncs.
+//
+// While somebody is missing it never ends by itself, except when nobody has been there for Options.ReapAfter
+// (abandoned). Everything else is a player's decision, and ends the match as forfeit, which names the one who
+// loses (D-02):
+//
+//   - claim: after Options.ClaimAfter by the server's clock the waiting player ends the match and wins it (D-01).
+//     A player who is back and catching up is not missing, and each new drop starts the wait again. A player
+//     whose own report already says they did not win gets that report as the result instead.
+//   - giveup: a player gives up, at any time, also while the match is frozen.
+//   - leaving the room on purpose while the match is frozen is giving up: the surrender the framework adds
+//     would wait for a turn that does not come.
+//
+// Where the other player's report is already there, leaving ends the match by that report, as a surrender that
+// stands in a turn does. A game that has come back is given Options.SyncTimeout for its report, not
+// Options.ReportWait. None of this changes D-03's other half: a desync still names no winner.
+//
+// Closing the game window is meant to count as a drop (D-03); that is the game's side of these rules.
 
 import (
 	"encoding/json"
@@ -24,6 +49,9 @@ const (
 	refuseTurns = 50
 	// maxLost is the largest loss count a result report may name, far above any army.
 	maxLost = 1 << 20
+	// leaveWait is how long the surrender of a player who left on purpose has to stand in a turn, in a match that
+	// holds its seats. While turns flow it takes a tenth of a second.
+	leaveWait = time.Second
 	// maxCommandBytes is the longest command a match goes on with. A command names at most 512 units, about
 	// 1.5 KB. The framework puts one command of any size up to 1 MiB into a turn and keeps every turn until the
 	// match ends, so a program that sends such commands could fill the server's memory (T-07-34).
@@ -56,14 +84,38 @@ type running struct {
 	desync      bool
 	desyncTurn  int64
 	over        bool
+	// holds is set when both games can come back: a lost connection then does not end the match.
+	holds bool
+	// seats are what the room kept for each player at the start: the framework makes a new Player for one who
+	// comes back, and that one has nothing of it.
+	seats [MaxPlayers]*seat
+	// droppedAt is when the connection of a player who is missing closed; zero while the player is there.
+	droppedAt [MaxPlayers]time.Time
+	// talk is what is kept for chat and pings (chat.go).
+	talk talk
+	// leftAt is when a player left on purpose.
+	leftAt [MaxPlayers]time.Time
+	// returnedAt is when a player last came back after a lost connection; zero for one who never had to.
+	returnedAt [MaxPlayers]time.Time
+}
+
+// holdsSeats says whether the match of these two players holds the seat of one whose connection drops.
+func holdsSeats(players []*game.Player) bool {
+	for _, p := range players {
+		s := seatOf(p)
+		if s == nil || s.build == nil || s.build.Proto < holdProto {
+			return false
+		}
+	}
+	return len(players) == MaxPlayers
 }
 
 // begin starts the bookkeeping of a match; players are in the order of their seats.
 func (m *match) begin(r *game.Room, players []*game.Player) {
-	m.running = running{}
+	m.running = running{holds: holdsSeats(players)}
 	now := time.Now()
 	for i, p := range players {
-		m.ids[i], m.heard[i] = p.ID, now
+		m.ids[i], m.heard[i], m.seats[i] = p.ID, now, seatOf(p)
 	}
 	m.watch(r, m.generation)
 }
@@ -74,11 +126,27 @@ func (m *match) watch(r *game.Room, generation int) {
 		if generation != m.generation || m.over {
 			return
 		}
+		m.closeSilent(r)
 		m.settle(r)
 		if !m.over {
 			m.watch(r, generation)
 		}
 	})
+}
+
+// closeSilent closes the connections that have said nothing for too long, where the seat is held: a pulled cable
+// leaves a connection that looks open while turns would go on without its player. The framework then drops it
+// like any other lost connection.
+func (m *match) closeSilent(r *game.Room) {
+	if !m.holds {
+		return
+	}
+	now := time.Now()
+	for _, p := range r.Players() {
+		if seat := m.matchSeat(p); seat >= 0 && now.Sub(m.heard[seat]) >= m.opts.Silence {
+			p.Session.Close()
+		}
+	}
 }
 
 // matchSeat is the seat a player has in the match, or -1.
@@ -104,7 +172,49 @@ func (m *match) matchMessage(r *game.Room, p *game.Player, event string, data js
 		m.result(r, p, data)
 	case "refuse":
 		m.refuse(r, p)
+	case "claim": // neither has a body that is read
+		m.claim(r, p)
+	case "giveup":
+		m.giveUp(r, p)
+	case "chat":
+		m.chat(r, p, data)
+	case "ping":
+		m.ping(r, p, data)
 	}
+}
+
+// claim: the waiting player ends the match because the other one has been missing for long enough (D-01, D-02).
+// Whether that is so is the server's knowledge alone: the seat of the connection the message came on, the other
+// seat's drop and the server's own clock. In every other case nothing happens and nothing is answered.
+func (m *match) claim(r *game.Room, p *game.Player) {
+	seat := r.LockstepSlot(p)
+	if m.over || !m.holds || seat < 0 || seat >= MaxPlayers {
+		return
+	}
+	// A player who is back and catching up is connected: OnRejoin has cleared droppedAt.
+	other := 1 - seat
+	if !m.closed[other] || m.left[other] || m.droppedAt[other].IsZero() || time.Since(m.droppedAt[other]) < m.opts.ClaimAfter {
+		return
+	}
+	// Nobody turns a defeat into a win because the winner lost the connection right after the last shot.
+	if rep := m.reports[seat]; rep != nil && rep.winner != int64(seat) {
+		m.finish(r, rep)
+		return
+	}
+	if m.surrendered[seat] { // gave up already; the report is on its way
+		return
+	}
+	m.forfeit(r, other, true)
+}
+
+// giveUp: the player of this connection gives up (planning defaults 4 and 12). It needs no turn, so it also
+// works while the match is frozen.
+func (m *match) giveUp(r *game.Room, p *game.Player) {
+	seat := r.LockstepSlot(p)
+	if m.over || !m.holds || seat < 0 || seat >= MaxPlayers {
+		return
+	}
+	m.forfeit(r, seat, false)
 }
 
 // result takes one player's report. The first one of each player stands.
@@ -185,20 +295,52 @@ func (m *match) OnDesync(r *game.Room, turn uint32, _ map[int]uint32) {
 	m.settle(r)
 }
 
-// OnDrop is told when a player's connection closes during the match (D-16). The clock is paused by then.
+// OnDrop is told when a player's connection closes during the match (D-01, D-16). The clock is paused by then. A
+// match that holds the seat goes on being frozen; settle ends any other one.
 func (m *match) OnDrop(r *game.Room, p *game.Player) {
 	if seat := m.matchSeat(p); seat >= 0 {
-		m.closed[seat] = true
+		m.closed[seat], m.droppedAt[seat] = true, time.Now()
 	}
 	m.depart(r, p)
 	m.settle(r)
 }
 
+// OnRejoin is told when a dropped player is back in the seat. The framework has sent the turns so far and waits
+// for the game to play them again. The seat is the framework's, never anything the player's computer says. The
+// framework publishes afterwards.
+func (m *match) OnRejoin(r *game.Room, p *game.Player) {
+	seat := r.LockstepSlot(p)
+	if seat < 0 || seat >= MaxPlayers {
+		return
+	}
+	// The colour first: without it the room that is published cannot be read.
+	p.Data = m.seats[seat]
+	if m.host == nil {
+		m.host = p
+	}
+	// A match of older games keeps its rules: who was gone stays gone.
+	if m.holds {
+		now := time.Now()
+		m.closed[seat], m.heard[seat], m.droppedAt[seat], m.returnedAt[seat] = false, now, time.Time{}, now
+	}
+	m.sendChatLog(p)
+	m.refresh(r)
+}
+
 // leftMatch: a player left on purpose during or after the match. The framework has put a surrender into the next
-// turn; there is no ending of its own for leaving.
+// turn. Where the seat is held the clock may stand, so that no such turn comes; settle is asked again a moment
+// later.
 func (m *match) leftMatch(r *game.Room, p *game.Player) {
 	if seat := m.matchSeat(p); seat >= 0 {
-		m.left[seat] = true
+		m.left[seat], m.leftAt[seat] = true, time.Now()
+		if m.holds && !m.over {
+			generation := m.generation
+			r.After(leaveWait, func() {
+				if generation == m.generation {
+					m.settle(r)
+				}
+			})
+		}
 	}
 	m.depart(r, p)
 	m.settle(r)
@@ -249,10 +391,24 @@ func (m *match) settle(r *game.Room) {
 			m.finish(r, rep) // the player who gave up will send no report
 			return
 		}
-		if !gone[i] && !gone[other] && now.Sub(m.reportedAt) >= m.opts.ReportWait {
+		// A game that has come back may be far behind: it is waited for as long as catching up may take, counted
+		// from its return, because the other report may be much older than that.
+		since, wait := m.reportedAt, m.opts.ReportWait
+		if back := m.returnedAt[other]; !back.IsZero() {
+			wait = m.opts.SyncTimeout
+			if back.After(since) {
+				since = back
+			}
+		}
+		if !gone[i] && !gone[other] && now.Sub(since) >= wait {
 			m.end(r, "disputed", nil) // one game is over and the other plays on
 			return
 		}
+	}
+	// Where the seat is held, somebody lost or silent ends nothing: the missing player may come back (D-01).
+	if m.holds {
+		m.settleHeld(r, now)
+		return
 	}
 	// A break at the server's end silences both players at almost the same moment, and a check may fall between the
 	// two. So while one is lost to silence and the other has been quiet for half as long, far longer than a living
@@ -274,6 +430,48 @@ func (m *match) settle(r *game.Room) {
 	case len(r.Players()) == 0:
 		m.end(r, "abandoned", nil) // nobody is there to be told
 	}
+}
+
+// settleHeld is the rest of settle where the seats are held: a player who left while the match was frozen, and a
+// match that nobody is in.
+func (m *match) settleHeld(r *game.Room, now time.Time) {
+	for i := range m.left {
+		other := 1 - i
+		// The surrender of a player who left has not stood in a turn: the clock stands. The other one has to be
+		// there to be told; if not, this is looked at again when they come back.
+		if !m.left[i] || m.surrendered[i] || m.left[other] || m.closed[other] || now.Sub(m.leftAt[i]) < leaveWait {
+			continue
+		}
+		if rep := m.reports[other]; rep != nil {
+			m.finish(r, rep)
+		} else {
+			m.forfeit(r, i, false)
+		}
+		return
+	}
+	// Nobody there: every seat is dropped or left.
+	var last time.Time
+	for i := range m.left {
+		if !m.left[i] && !m.closed[i] {
+			return
+		}
+		at := m.droppedAt[i]
+		if m.left[i] {
+			at = m.leftAt[i]
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	if len(r.Players()) == 0 && ((m.left[0] && m.left[1]) || now.Sub(last) >= m.opts.ReapAfter) {
+		m.end(r, "abandoned", nil) // nobody is there to be told
+	}
+}
+
+// forfeit ends the match against the player in this seat (D-02): the other one has won. claimed says that the
+// winner ended it because this one stayed away; otherwise this one gave up.
+func (m *match) forfeit(r *game.Room, seat int, claimed bool) {
+	m.end(r, "forfeit", map[string]any{"slot": seat, "claimed": claimed})
 }
 
 func (m *match) finish(r *game.Room, rep *report) {
