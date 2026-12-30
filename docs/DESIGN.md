@@ -618,7 +618,7 @@ player is sent only what they may see.
   streams your cursor at 30 Hz, and predicts: pressing on a pile with `t`
   picks the card up at once (its face appears when the server answers), and
   letting go drops it on the nearest pile with `d` within a magnet radius,
-  or sends it home. The card flies there straight away; the server's answer
+  or sends it home (also when the pile it came from is the nearer one). The card flies there straight away; the server's answer
   (matched by `ack` and the reported drop) confirms it or sends it back.
   Other players' cursors glide towards their latest position (exponential
   smoothing), and their carried card hangs under the cursor, tilting with
@@ -628,7 +628,10 @@ player is sent only what they may see.
 
 ## Jacky-D
 
-Up to four seats; bots fill the rest. Each seat has a shuffled 52-card deck
+Up to eight people; bots fill the table only up to four (`BotSeats`), so a
+small game stays small. `Layout` places each seat's deck and pile inside its
+wedge of the table: from seven seats on they stand further out, and at eight
+closer together. Each seat has a shuffled 52-card deck
 (face down) and a pile (face up). You may only take from your own deck and
 drop on your own pile; the first jack of diamonds dropped on a pile wins.
 Each deck holds one, so the game always ends — on average after ten or so

@@ -89,3 +89,16 @@ test('card table: refused takes, other players, quick clicks', () => {
   assert.equal(t.flights.length, 0);
   t.dispose();
 });
+
+test('a quick click near a close neighbour pile picks the card up instead of dropping it', () => {
+  const c = new FakeClient();
+  const t = new CardTable(c);
+  const v = view();
+  v.piles[0].x = -74; v.piles[1].x = 74; // a table of eight
+  c.emit('table', v);
+  t.update(0.016, ptr(-36, 330, { pressed: true, down: true }), rect);
+  t.update(0.016, ptr(-36, 330, { released: true }), rect);
+  assert.ok(t.held?.sticky, 'still on the cursor');
+  t.update(0.3, ptr(60, 330, { pressed: true, down: true }), rect);
+  assert.deepEqual(c.sent.at(-1), ['drop', { p: 'pile0' }]);
+});

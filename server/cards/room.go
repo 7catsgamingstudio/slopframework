@@ -50,8 +50,10 @@ type Result struct {
 // Meta is the room meta of a card table room.
 type Meta struct {
 	game.LobbyMeta
-	Seats  []SeatInfo `json:"seats,omitempty"`
-	Result *Result    `json:"result,omitempty"`
+	Seats []SeatInfo `json:"seats,omitempty"`
+	// Fill is how many seats bots fill the table up to (Config.FillBots).
+	Fill   int     `json:"fill,omitempty"`
+	Result *Result `json:"result,omitempty"`
 }
 
 // Room is a game.RoomHandler that runs a Table: lobby -> game -> results.
@@ -95,7 +97,7 @@ func NewRoom(cfg Config) *Room {
 	if len(cfg.BotNames) == 0 {
 		cfg.BotNames = []string{"Bot"}
 	}
-	return &Room{Cfg: cfg}
+	return &Room{Cfg: cfg, Meta: Meta{Fill: cfg.FillBots}}
 }
 
 // Init implements game.RoomHandler.

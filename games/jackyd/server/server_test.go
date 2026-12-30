@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"math"
 	mrand "math/rand/v2"
 	"net/http/httptest"
 	"strings"
@@ -120,7 +121,7 @@ func TestJackyDGame(t *testing.T) {
 	b.msg("ready", map[string]any{"ready": true})
 
 	va := a.table()
-	if va.Seat != 0 || len(va.Seats) != MaxSeats || !va.Seats[2].Bot {
+	if va.Seat != 0 || len(va.Seats) != BotSeats || !va.Seats[2].Bot {
 		t.Fatalf("seats: %+v", va.Seats)
 	}
 	b.table()
@@ -195,6 +196,64 @@ func TestJackyDGame(t *testing.T) {
 		t.Fatalf("result %v", r)
 	}
 	t.Logf("winner seat %d (%v)", w, r["name"])
+}
+
+func TestFullTableOfPeople(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	srv, err := New(game.Config{Name: "jackyd", PublicKey: pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	var cs []*client
+	code := ""
+	for i := 0; i < MaxSeats; i++ {
+		c := dial(t, url, priv, string(rune('a'+i)))
+		if i == 0 {
+			code = c.rpc("room.create", map[string]any{"kind": "table", "private": true})["r"].(map[string]any)["code"].(string)
+		} else if r := c.rpc("room.join", map[string]any{"id": code}); r["ok"] == false {
+			t.Fatalf("join %d: %v", i, r)
+		}
+		cs = append(cs, c)
+	}
+	if r := dial(t, url, priv, "z").rpc("room.join", map[string]any{"id": code}); r["ok"] != false {
+		t.Fatal("a ninth player got a seat")
+	}
+	for _, c := range cs {
+		c.msg("ready", map[string]any{"ready": true})
+	}
+	taken := map[int]bool{}
+	for _, c := range cs {
+		v := c.table()
+		if len(v.Seats) != MaxSeats || len(v.Piles) != 2*MaxSeats || taken[v.Seat] || v.Seats[v.Seat].Bot {
+			t.Fatalf("seat %d of %+v", v.Seat, v.Seats)
+		}
+		taken[v.Seat] = true
+	}
+	// The last seat can play.
+	c := cs[MaxSeats-1]
+	c.msg("take", map[string]any{"p": DeckID(c.view.Seat)})
+	c.msg("drop", map[string]any{"p": PileID(c.view.Seat)})
+	c.wait(func(m map[string]any) bool { return m["e"] == "table" && c.view.Ack == 2 })
+	if n := pile(c.view, PileID(c.view.Seat)).N; n != 1 {
+		t.Fatalf("pile has %d cards", n)
+	}
+}
+
+func TestLayoutFits(t *testing.T) {
+	// Cards (84 x 120) stay inside their seat's wedge and on the table, and
+	// deck and pile do not touch.
+	for n := 1; n <= MaxSeats; n++ {
+		x, y := Layout(n)
+		if n > 2 && x+42 > (y-60)*math.Tan(math.Pi/float64(n)) {
+			t.Errorf("%d seats: cards reach into the next seat", n)
+		}
+		if math.Hypot(x+42, y+60) > 490 || 2*x < 84+20 {
+			t.Errorf("%d seats: bad layout %v, %v", n, x, y)
+		}
+	}
 }
 
 func TestBotsFinishAGame(t *testing.T) {

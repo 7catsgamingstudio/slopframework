@@ -1,6 +1,6 @@
 // Jacky-D: flip cards off the top of your deck onto your pile as fast as you
-// can; the first to lay down the jack of diamonds wins. Up to four people at
-// one table (bots fill the empty seats). Built on the library's generic card
+// can; the first to lay down the jack of diamonds wins. Up to eight people
+// at one table (bots fill it up to four). Built on the library's generic card
 // table (client/src/cards + server/cards).
 import {
   createApp, GameClient, identity, AccountWidget, createTheme, defaultTheme, CardTable, drawCard, SEAT_COLORS,
@@ -115,23 +115,31 @@ function decorate(b, p) {
 }
 
 /** Name plates and card counts at each seat (upright on screen). */
-function drawSeats() {
+function drawSeats(width, height) {
   const v = table.state;
   if (!v) return;
   const b = app.batch;
+  // Narrow screens: one short line that fits between a seat's deck and pile.
+  const small = width < 700, size = small ? 11 : 15, hh = small ? 9 : 20;
+  const edge = (table.pile('deck0')?.y || 330) + 88; // seat 0 is not rotated
   v.seats.forEach((s, i) => {
-    const [tx, ty] = table.seatPos(i, 0, 448);
-    const [x, y] = table.toScreen(tx, ty);
     const deck = table.pile(`deck${i}`), pile = table.pile(`pile${i}`);
     const me = i === table.seat;
-    const label = `${s.name}${me ? ' (you)' : ''}`;
-    const info = `${deck ? deck.n : 0} left · ${pile ? pile.n : 0} flipped`;
-    const w = Math.max(b.measureText(label, { size: 15, weight: 800 }).width, b.measureText(info, { size: 12 }).width) + 24;
+    const label = small ? `${me ? 'You' : s.name} · ${deck ? deck.n : 0}` : `${s.name}${me ? ' (you)' : ''}`;
+    const info = small ? '' : `${deck ? deck.n : 0} left · ${pile ? pile.n : 0} flipped`;
+    const w = Math.max(b.measureText(label, { size, weight: 800 }).width, b.measureText(info, { size: 12 }).width) + (small ? 14 : 24);
+    // Just outside the seat's cards, whatever its direction, and on screen.
+    const [ux, uy] = table.seatPos(i, 0, 1);
+    const [ox, oy] = table.toScreen(ux, uy);
+    const dx = (ox - table.cx) / table.scale, dy = (oy - table.cy) / table.scale;
+    const d = edge * table.scale + Math.abs(dx) * w / 2 + Math.abs(dy) * hh;
+    const x = Math.max(w / 2 + 4, Math.min(width - w / 2 - 4, table.cx + dx * d));
+    const y = Math.max(hh + 4, Math.min(height - hh - 4, table.cy + dy * d));
     const win = v.winner === i;
-    b.rect(x - w / 2, y - 20, w, 40, win ? '#f2c14e' : '#000000aa', 10);
-    b.rect(x - w / 2, y - 20, 5, 40, seatColor(i), 3);
-    b.text(label, x, y - 7, { size: 15, weight: 800, align: 'center', baseline: 'middle', color: win ? '#1b1b22' : '#ffffff' });
-    b.text(info, x, y + 9, { size: 12, align: 'center', baseline: 'middle', color: win ? '#1b1b22' : '#ffffffaa' });
+    b.rect(x - w / 2, y - hh, w, hh * 2, win ? '#f2c14e' : '#000000aa', small ? 6 : 10);
+    b.rect(x - w / 2, y - hh, small ? 4 : 5, hh * 2, seatColor(i), 3);
+    b.text(label, small ? x + 2 : x, small ? y : y - 7, { size, weight: 800, align: 'center', baseline: 'middle', color: win ? '#1b1b22' : '#ffffff' });
+    if (info) b.text(info, x, y + 9, { size: 12, align: 'center', baseline: 'middle', color: win ? '#1b1b22' : '#ffffffaa' });
   });
 }
 
@@ -139,8 +147,8 @@ function tableScreen(width, height, dt) {
   table.update(dt, input.pointer, { x: 0, y: 0, w: width, h: height }, blocked || confirmLeave);
   app.canvas.style.cursor = table.cssCursor;
   drawFelt(width, height);
-  table.draw(app.batch, { decorate });
-  drawSeats();
+  table.draw(app.batch, { decorate, names: width >= 700 });
+  drawSeats(width, height);
   const v = table.state;
   const b = app.batch;
   if (v && v.winner >= 0) {
@@ -161,7 +169,7 @@ function tableScreen(width, height, dt) {
   } else if (v && !v.seats.length) {
     b.text('Dealing…', width / 2, height / 2, { size: 20, align: 'center', color: '#ffffff' });
   } else if (v && table.seat >= 0 && (table.pile(`pile${table.seat}`)?.n || 0) === 0 && !table.held) {
-    b.text('Drag cards from your deck onto your pile — fast!', width / 2, height / 2 + Math.min(width, height) * 0.2, { size: 16, weight: 700, align: 'center', baseline: 'middle', color: '#ffffffcc' });
+    b.text('Drag cards from your deck onto your pile — fast!', width / 2, height / 2 + Math.min(width, height) * 0.2, { size: Math.min(16, width / 32), weight: 700, align: 'center', baseline: 'middle', color: '#ffffffcc' });
   }
   if (table.seat < 0 && v) b.text('Spectating', 16, 16, { size: 16, weight: 800, color: '#f2c14e' });
 }
@@ -275,7 +283,8 @@ function lobbyScreen() {
       const tags = [p.id === meta.host ? 'host' : '', p.ready ? 'ready' : ''].filter(Boolean).join(' · ');
       ui.selectable(p.name, client.player && p.id === client.player.id, { id: 'p' + p.id, right: tags });
     }
-    if (room.players.length < room.max) ui.label(`${room.max - room.players.length} bot${room.max - room.players.length > 1 ? 's' : ''} will fill the table.`, { dim: true, size: 14 });
+    const bots = (meta.fill || 0) - room.players.length;
+    if (bots > 0) ui.label(`${bots} bot${bots > 1 ? 's' : ''} will join in.`, { dim: true, size: 14 });
     if (room.phase === 'playing') ui.label('Game in progress — you can watch.', { color: theme.colors.accent, align: 'center' });
     else if (meta.countdown > 0) ui.label(`Dealing in ${Math.ceil(meta.countdown)}…`, { color: theme.colors.focus, align: 'center', size: 20, weight: 800 });
     else ui.label('Ready up to deal.', { dim: true, size: 14, align: 'center' });
