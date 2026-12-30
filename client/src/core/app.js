@@ -53,6 +53,8 @@ export class App {
       Object.assign(document.documentElement.style, { height: '100%', background: '#000' });
       Object.assign(document.body.style, { margin: '0', height: '100%', overflow: 'hidden', background: '#000' });
       Object.assign(canvas.style, { display: 'block', width: '100vw', height: '100vh', touchAction: 'none', outline: 'none' });
+      // Phones: 100vh reaches under the browser's bars, 100dvh (where known) does not.
+      canvas.style.height = '100dvh';
     }
     canvas.tabIndex = 0;
     this.canvas = canvas;

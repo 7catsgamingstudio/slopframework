@@ -109,7 +109,7 @@ export class Input {
   capture(...combos) { for (const c of combos) this._capture.add(c); return this; }
 
   /** Stop capturing combos. @param {...string} combos */
-  release(...combos) { for (const c of combos) this._capture.delete(c); return this; }
+  uncapture(...combos) { for (const c of combos) this._capture.delete(c); return this; }
 
   /** The capture() name of a key event. @param {KeyboardEvent} e */
   static combo(e) {
@@ -132,6 +132,15 @@ export class Input {
     if (document.pointerLockElement === el) return;
     try { const p = el.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch { /* not allowed now */ }
   }
+
+  /** Press a virtual code (on-screen controls, see TouchControls). @param {string} code */
+  press(code) { if (!this.down.has(code)) this._pressed.add(code); this.down.add(code); }
+
+  /** Release a virtual code. @param {string} code */
+  release(code) { if (this.down.delete(code)) this._released.add(code); }
+
+  /** Is anything on a gamepad held? */
+  get padActive() { return this._padPrev.size > 0; }
 
   /** Bind an action name to input codes (replaces existing). @param {string} action @param {string[]} codes */
   bind(action, codes) { this.bindings.set(action, codes); return this; }

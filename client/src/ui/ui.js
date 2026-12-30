@@ -54,10 +54,16 @@ export class UI {
     this._prevFocusables = [];
     this._activate = false;
     this._navDelta = 0;
+    /** @type {string|null} the slider last taken hold of */
+    this._slider = null;
     /** @type {any[]} */
     this._stack = [];
     /** @type {Map<string, number>} measured panel content heights */
     this._heights = new Map();
+    /** @type {Map<string, number>} how far panels taller than the screen are scrolled */
+    this._scrolls = new Map();
+    /** @type {{id: string, y: number, from: number, moved: boolean}|null} a panel being dragged */
+    this._drag = null;
     /** @type {{id: string, value: string, opts: any, rect: number[], r: Rect}[]} */
     this._fields = [];
     this._prevFields = [];
@@ -120,7 +126,7 @@ export class UI {
   /** End the UI frame. The App calls this. */
   end() {
     if (this.focus && !this._focusables.includes(this.focus)) this.focus = null;
-    if (this.input.pointer.released) this.active = null;
+    if (this.input.pointer.released) { this.active = null; this._drag = null; }
   }
 
   /**
@@ -145,6 +151,7 @@ export class UI {
     const c = this._c;
     if (!c) return { x: 0, y: 0, w: this.width, h };
     const row = c.row;
+    c.last = { y: row ? row.y : c.y, h };
     if (row) {
       const w = row.colW * span + row.gap * (span - 1);
       const r = { x: row.x + row.i * (row.colW + row.gap), y: row.y, w, h };
@@ -158,7 +165,8 @@ export class UI {
   }
 
   /**
-   * Begin a panel. Content is laid out vertically. Height 'auto' uses last frame's content height.
+   * Begin a panel. Content is laid out vertically. Height 'auto' uses last frame's content height;
+   * when that is more than the screen has, the panel scrolls (drag, wheel or keyboard focus).
    * @param {string} id @param {PanelOptions} [o]
    */
   beginPanel(id, o = {}) {
@@ -174,6 +182,10 @@ export class UI {
     if (anchor.startsWith('top')) y = 8;
     if (anchor.startsWith('bottom')) y = this.height - h - 8;
     x = Math.round(x + (o.x || 0)); y = Math.round(y + (o.y || 0));
+    const autoH = o.h === undefined || o.h === 'auto';
+    const over = autoH ? h - (this.height - 16) : 0;
+    if (over > 0) y = Math.round(8 - this._scrollPanel(id, over, { x, y: 0, w, h: this.height }));
+    else this._scrolls.delete(id);
     const b = this.batch;
     if (o.overlay) b.rect(0, 0, this.width, this.height, t.colors.overlay);
     if (o.background !== false && this._pixel) {
@@ -189,7 +201,25 @@ export class UI {
     if (o.title) b.text(o.title, x + pad, y + pad, { size: t.titleSize, weight: 700, font: t.font, color: t.colors.title });
     const p = this._pointer();
     if (inside({ x, y, w, h }, p.x, p.y)) this.wantsPointer = true;
-    this._stack.push({ id, x: x + pad, y: y + pad + titleH, top: y, w: w - pad * 2, pad, row: null, autoH: o.h === undefined || o.h === 'auto' });
+    this._stack.push({ id, x: x + pad, y: y + pad + titleH, top: y, w: w - pad * 2, pad, row: null, autoH, over });
+  }
+
+  /** Scroll position of a panel that is `over` pixels too tall. @param {string} id @param {number} over @param {Rect} area */
+  _scrollPanel(id, over, area) {
+    const p = this._pointer();
+    let s = this._scrolls.get(id) || 0;
+    if (p.active && inside(area, p.x, p.y)) {
+      if (p.pressed) this._drag = { id, y: p.y, from: s, moved: false };
+      s += p.wheel;
+    }
+    const d = this._drag;
+    if (d && d.id === id && !p.pressed) {
+      if (Math.abs(p.y - d.y) > 8 && !(this.active && this.active === this._slider)) d.moved = true;
+      if (d.moved) { s = d.from + d.y - p.y; this.active = null; } // no click on what it started on
+    }
+    s = Math.max(0, Math.min(over, s));
+    this._scrolls.set(id, s);
+    return s;
   }
 
   endPanel() {
@@ -227,7 +257,17 @@ export class UI {
 
   _id(label, o) { return (this._c ? this._c.id : '') + '/' + (o && o.id ? o.id : label); }
 
-  _focusable(id) { this._focusables.push(id); return this.focus === id; }
+  _focusable(id) {
+    this._focusables.push(id);
+    if (this.focus !== id) return false;
+    const c = this._c;
+    if (c && c.over > 0 && c.last && this._navDelta) { // scroll to what the keyboard moved to
+      const below = c.last.y + c.last.h + 24 - this.height, above = 24 - c.last.y;
+      const by = above > 0 ? -above : Math.max(0, below);
+      this._scrolls.set(c.id, (this._scrolls.get(c.id) || 0) + by);
+    }
+    return true;
+  }
 
   _focusRing(r, radius) {
     if (this._pixel) {
@@ -444,7 +484,7 @@ export class UI {
     const track = { x: r.x + labelW, y: r.y, w: r.w - labelW - Math.max(50, t.fontSize * 4.4), h: r.h };
     const hover = p.active && inside(track, p.x, p.y);
     const focused = this._focusable(id);
-    if (hover && p.pressed) { this.active = id; this.focus = id; }
+    if (hover && p.pressed) { this.active = id; this.focus = id; this._slider = id; }
     const step = o.step || (max - min) / 100;
     if (this.active === id && p.down) value = min + Math.max(0, Math.min(1, (p.x - track.x) / track.w)) * (max - min);
     if (focused && !this.wantsKeyboard) {

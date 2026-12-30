@@ -33,6 +33,7 @@ export function viewOfSnapshot(p) {
 /** Draw one block cell with bevel highlights. */
 export function drawCell(batch, x, y, s, type, a = 1) {
   const c = COLORS[type];
+  if (s < 6) { batch.rect(x, y, s, s, alpha(c, a)); return; } // too small for a bevel
   const r = Math.max(1, s * 0.18);
   batch.rect(x + 1, y + 1, s - 2, s - 2, alpha(shade(c, 0.55), a), r);
   batch.gradientRect(x + 2, y + 2, s - 4, s - 4, alpha(shade(c, 1.15), a), alpha(c, a), r * 0.8);
@@ -59,7 +60,7 @@ export function drawPreview(batch, type, cx, cy, s, a = 1) {
  * @param {number} x left of the playfield
  * @param {number} y top of the visible playfield
  * @param {number} s cell size
- * @param {{name?: string, side?: boolean, flash?: number, shake?: number, theme: any, label?: string, highlight?: boolean}} o
+ * @param {{name?: string, side?: boolean, flash?: number, shake?: number, theme: any, label?: string, highlight?: boolean, small?: boolean}} o   small: a phone screen
  */
 export function drawBoard(batch, v, x, y, s, o) {
   const t = o.theme, C = t.colors;
@@ -75,8 +76,8 @@ export function drawBoard(batch, v, x, y, s, o) {
   batch.rect(x - 6, y - 6, bw + 12, bh + 12, '#05060bdd', 10);
   batch.rectOutline(x - 6, y - 6, bw + 12, bh + 12, frame, o.highlight ? 2 : 1.5, 10);
   // Grid.
-  for (let i = 1; i < W; i++) batch.rect(x + i * s, y, 1, bh, '#ffffff08');
-  for (let j = 1; j < H - HIDDEN; j++) batch.rect(x, y + j * s, bw, 1, '#ffffff08');
+  if (s >= 6) for (let i = 1; i < W; i++) batch.rect(x + i * s, y, 1, bh, '#ffffff08');
+  if (s >= 6) for (let j = 1; j < H - HIDDEN; j++) batch.rect(x, y + j * s, bw, 1, '#ffffff08');
 
   batch.pushClip(x, y - s * 2, bw, bh + s * 2);
   for (let row = HIDDEN - 2; row < H; row++) {
@@ -125,7 +126,7 @@ export function drawBoard(batch, v, x, y, s, o) {
   }
 
   if (o.name) {
-    batch.text(o.name, x + bw / 2, y + bh + 14, { size: o.side ? 13 : 16, font: t.font, weight: 700, align: 'center', color: v.alive ? C.text : C.dim });
+    batch.text(o.name, x + bw / 2, y + bh + (o.small ? 8 : 14), { size: o.small ? 10 : o.side ? 13 : 16, font: t.font, weight: 700, align: 'center', color: v.alive ? C.text : C.dim });
   }
   if (!v.alive) {
     batch.rect(x, y + bh / 2 - s * 1.4, bw, s * 2.8, '#000000aa');

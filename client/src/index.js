@@ -25,6 +25,7 @@ export { RoomList, drawOpenRooms, drawRoomList } from './ui/rooms.js';
 export { TextInputBridge } from './ui/textinput.js';
 
 export { Input } from './input/input.js';
+export { TouchControls } from './input/touch.js';
 export { Audio } from './audio/audio.js';
 export { ChipMusic, noteFreq, parsePattern } from './audio/chiptune.js';
 
