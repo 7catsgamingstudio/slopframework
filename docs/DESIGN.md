@@ -32,7 +32,7 @@ with AI assistance ("vibe coded"). It provides:
 | UI | Immediate mode, drawn in WebGL, themeable. The single DOM exception is a hidden `<input>` used for text entry (mobile keyboards, IME, paste, password managers). |
 | Text | Runtime glyph atlas rasterised from any web font via an offscreen canvas. SDF fonts may come later. |
 | Language | Plain ES modules with JSDoc types, checked by `tsc --checkJs` (`npm run typecheck`). No build step; the source files are the shipped files. |
-| Inputs | Keyboard, mouse/pointer and gamepad in v1. Touch controls in v1.1. |
+| Inputs | Keyboard, mouse/pointer, gamepad and on-screen touch controls (`TouchControls`). |
 | Audio | Small WebAudio wrapper: buffers, procedural tones, volume groups; `ChipMusic` plays chiptune songs written as text patterns (pulse, triangle and noise voices through a soft low-pass), scheduled ahead of the audio clock, with cross-fades. |
 | Go | 1.23+. Dependencies: `coder/websocket`, `modernc.org/sqlite`, `golang.org/x/crypto`. |
 | Licence | MIT. JS library and Go module are versioned together. |
@@ -44,7 +44,7 @@ client/            JS library (served at /games/lib/slop/)
   src/core         app scaffold, fixed-step loop, events
   src/gfx          WebGL helpers, 2D batch, 3D renderer, fonts, math
   src/ui           immediate-mode UI, theme, hidden text input, account widget
-  src/input        keyboard / pointer / gamepad + action bindings
+  src/input        keyboard / pointer / gamepad / touch controls + action bindings
   src/audio        WebAudio wrapper, chiptune sequencer
   src/net          identity, connection, codec, state sync, prediction, rollback
   src/cards        card drawing and the interactive card table
@@ -271,6 +271,27 @@ tagged with the sender's slot. For games that need no server logic.
   (spectators), sqlite (ratings via Glicko-2, match history).
 * Presentation: 2D boards in front of a procedurally animated 3D environment that
   reacts to play.
+* On touch screens `touchlayout.js` lays the match out for a phone: portrait has
+  the buttons under the board and opponents in a strip on top; landscape has
+  buttons and opponents at both sides. Swipes work everywhere else: drag
+  sideways to move a column at a time, tap to rotate, pull down for soft drop,
+  flick down for hard drop, flick up to hold.
+
+## Touch controls
+
+`TouchControls` (`client/src/input/touch.js`) turns fingers into input codes
+(`Touch:left`), which a game binds next to its keys. The game sets `buttons`
+(rectangles with an icon or label) and optionally `swipe` each frame, calls
+`update()` before reading the input and `draw(batch)` after its own drawing.
+All fingers count, and a finger can slide from one button to the next. Quick
+presses queue up. With `tick` set to the simulation's step count, each press and
+each gap lasts until the simulation has stepped once, so none is lost when
+frames and steps do not line up; without it they last 36 ms. `visible` starts true on devices whose main pointer is a
+finger, and follows whatever is used: a touch shows the controls, a key, mouse
+click or gamepad hides them.
+
+Panels taller than the screen (a phone on its side) scroll by dragging, with the
+wheel, or by moving the keyboard focus; a drag never clicks the button it began on.
 
 ## Errors on the page
 
@@ -786,6 +807,6 @@ it is not legal), ready-up (alone means vs the CPU), and both clients' result
 reports, compared.
 
 ## Phase 2+ (not in the first slice)
-WebRTC DataChannel transport · touch controls · SDF fonts · reconnect into a running
+WebRTC DataChannel transport · SDF fonts · reconnect into a running
 rollback or state-sync match (lockstep matches support it) · persistent (non-match)
 rooms · per-game cookie isolation if untrusted games are ever hosted.

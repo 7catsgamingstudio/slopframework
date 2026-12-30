@@ -1,11 +1,12 @@
 // Blockfall client: menus, lobby, rollback versus, spectating, solo practice.
 import {
   createApp, GameClient, identity, RollbackSession, SnapshotBuffer, AccountWidget, BinaryReader,
-  createTheme, defaultTheme, alpha, RoomList, drawOpenRooms, drawRoomList,
+  createTheme, defaultTheme, alpha, RoomList, drawOpenRooms, drawRoomList, TouchControls,
 } from '../lib/slop/index.js';
 import { blockfallSim, newMatch, step, IN, READY_FRAMES, W, H, HIDDEN, decodeSnapshot } from './sim.js';
 import { drawBoard, viewOfSim, viewOfSnapshot, Particles, Popups, COLORS } from './render.js';
 import { Environment } from './env.js';
+import { touchLayout } from './touchlayout.js';
 
 const theme = createTheme(defaultTheme, {
   font: '"Trebuchet MS", system-ui, sans-serif',
@@ -21,13 +22,29 @@ const account = new AccountWidget(id);
 const particles = new Particles();
 const popups = new Popups();
 
-input.bind('left', ['ArrowLeft', 'KeyA', 'Pad:Left', 'Pad:LStickLeft']);
-input.bind('right', ['ArrowRight', 'KeyD', 'Pad:Right', 'Pad:LStickRight']);
-input.bind('soft', ['ArrowDown', 'KeyS', 'Pad:Down', 'Pad:LStickDown']);
-input.bind('hard', ['Space', 'Pad:Up', 'Pad:Y']);
-input.bind('cw', ['ArrowUp', 'KeyX', 'KeyW', 'Pad:A']);
-input.bind('ccw', ['KeyZ', 'ControlLeft', 'KeyQ', 'Pad:B']);
-input.bind('hold', ['KeyC', 'ShiftLeft', 'ShiftRight', 'Pad:LB', 'Pad:RB']);
+input.bind('left', ['ArrowLeft', 'KeyA', 'Pad:Left', 'Pad:LStickLeft', 'Touch:left']);
+input.bind('right', ['ArrowRight', 'KeyD', 'Pad:Right', 'Pad:LStickRight', 'Touch:right']);
+input.bind('soft', ['ArrowDown', 'KeyS', 'Pad:Down', 'Pad:LStickDown', 'Touch:soft']);
+input.bind('hard', ['Space', 'Pad:Up', 'Pad:Y', 'Touch:hard']);
+input.bind('cw', ['ArrowUp', 'KeyX', 'KeyW', 'Pad:A', 'Touch:cw']);
+input.bind('ccw', ['KeyZ', 'ControlLeft', 'KeyQ', 'Pad:B', 'Touch:ccw']);
+input.bind('hold', ['KeyC', 'ShiftLeft', 'ShiftRight', 'Pad:LB', 'Pad:RB', 'Touch:hold']);
+input.bind('ui_back', ['Escape', 'Pad:B', 'Touch:menu']);
+
+const touch = new TouchControls(input);
+/**
+ * Buttons and swipes for this frame; call before reading the input.
+ * @param {'play'|'out'|null} mode  'out': knocked out, so there is only the menu button
+ */
+function touchControls(mode, n, mine, width, height, frame = 0) {
+  const all = mode && touch.visible ? touchLayout(n, mine, width, height) : null;
+  const L = mode === 'play' ? all : null;
+  touch.buttons = L ? L.buttons : all ? all.buttons.filter((b) => b.code === 'Touch:menu') : [];
+  // Drag to move, tap to rotate, pull down to soft drop, flick down to hard drop, flick up to hold.
+  touch.swipe = L ? { step: Math.max(18, L.own.s * 1.1), left: 'Touch:left', right: 'Touch:right', down: 'Touch:soft', tap: 'Touch:cw', flickDown: 'Touch:hard', flickUp: 'Touch:hold' } : null;
+  touch.tick = () => frame;
+  touch.update();
+}
 
 function inputBits() {
   if (ui.wantsKeyboard) return 0;
@@ -146,6 +163,7 @@ const sfx = {
  * @returns {{own: {x:number,y:number,s:number}|null, others: {slot:number,x:number,y:number,s:number}[]}}
  */
 function layout(n, mine, width, height) {
+  if (mine >= 0 && touch.visible) return touchLayout(n, mine, width, height);
   const others = [];
   const slots = [...Array(n).keys()].filter((i) => i !== mine);
   if (mine >= 0) {
@@ -211,6 +229,14 @@ function effects(slot, b, rect, isMe) {
 
 function countCells(cells) { let n = 0; for (let i = 0; i < cells.length; i++) if (cells[i]) n++; return n; }
 
+/** Shorten a name until it fits under a small board. */
+function fitName(name = '', w) {
+  const wide = (t) => app.batch.measureText(t, { size: 10, weight: 700, font: theme.font }).width > w;
+  let t = name;
+  while (t.length > 1 && wide(t)) t = t.slice(0, -1);
+  return t;
+}
+
 /** Draw a set of boards from views; returns danger of own board. */
 function drawBoards(views, names, mine, width, height) {
   const L = layout(views.length, mine, width, height);
@@ -222,7 +248,7 @@ function drawBoards(views, names, mine, width, height) {
     v.cellsCount = countCells(v.cells);
     effects(r.slot, v, r, r.slot === mine);
     const d = drawBoard(app.batch, v, r.x, r.y, r.s, {
-      theme, name: names[r.slot], side: mine >= 0 ? r.slot !== mine : true,
+      theme, name: touch.visible && mine >= 0 ? (r.slot === mine ? '' : fitName(names[r.slot], (W + 1) * r.s)) : names[r.slot], small: touch.visible && mine >= 0, side: mine >= 0 ? r.slot !== mine : true,
       flash: fx.flash[r.slot] || 0, shake: fx.shake[r.slot] || 0, highlight: r.slot === mine,
     });
     if (r.slot === mine || (mine < 0 && r.slot === 0)) danger = d;
@@ -261,25 +287,34 @@ function drawTitle(width, y) {
 }
 
 function menuScreen(width, height) {
-  drawTitle(width, Math.max(30, height * 0.12));
-  ui.panel('menu', { w: 380, y: 50 }, () => {
+  // A phone on its side: no title, and the buttons in columns.
+  const short = height < 480;
+  if (!short) drawTitle(width, Math.max(30, height * 0.12));
+  /** @param {(() => void)[]} fns  widgets in one row on a short screen, else below each other */
+  const group = (...fns) => { if (short) ui.row(fns.length, () => fns.forEach((f) => f())); else fns.forEach((f) => f()); };
+  ui.panel('menu', { w: short ? 600 : 380, y: short ? 0 : 50 }, () => {
     const acc = id.account;
-    ui.label(acc ? `Playing as ${acc.name}` : '', { dim: true, align: 'center' });
-    if (ui.button('Quick Match', { primary: true })) act(async () => { await client.quickMatch('versus'); screen = 'lobby'; });
-    if (ui.button('Create Private Room')) act(async () => { await client.createRoom('versus', true); screen = 'lobby'; });
+    if (!short) ui.label(acc ? `Playing as ${acc.name}` : '', { dim: true, align: 'center' });
+    group(
+      () => { if (ui.button('Quick Match', { primary: true })) act(async () => { await client.quickMatch('versus'); screen = 'lobby'; }); },
+      () => { if (ui.button('Create Private Room')) act(async () => { await client.createRoom('versus', true); screen = 'lobby'; }); },
+    );
     ui.row(2, () => {
       joinCode = ui.textField('code', joinCode.toUpperCase(), { placeholder: 'Room code', maxLength: 5 });
       if (ui.button('Join') || ui.submitted === 'code') act(async () => { await client.joinRoom(joinCode); screen = 'lobby'; });
     });
     const open = drawOpenRooms(ui, roomList);
     if (open) act(async () => { await client.joinRoom(open.id); screen = 'lobby'; });
-    if (ui.button('Browse & Watch Matches')) { screen = 'rooms'; refreshRooms(); }
-    if (ui.button('Solo Practice')) startSolo();
-    ui.row(2, () => {
+    group(
+      () => { if (ui.button('Browse & Watch Matches')) { screen = 'rooms'; refreshRooms(); } },
+      () => { if (ui.button('Solo Practice')) startSolo(); },
+    );
+    ui.row(short ? 3 : 2, () => {
       if (ui.button('Leaderboard')) { screen = 'leaderboard'; loadLeaderboard(); }
       if (ui.button('Account')) screen = 'account';
+      if (short && ui.button('Controls')) screen = 'controls';
     });
-    if (ui.button('Controls')) screen = 'controls';
+    if (!short && ui.button('Controls')) screen = 'controls';
     if (busy) ui.label('Working…', { dim: true, align: 'center' });
   });
 }
@@ -343,12 +378,15 @@ function accountScreen() {
 
 function controlsScreen() {
   ui.panel('controls', { w: 440, title: 'Controls' }, () => {
-    const rows = [
+    const rows = touch.visible ? [
+      ['Move', 'Drag sideways'], ['Rotate', 'Tap'], ['Soft drop', 'Pull down'], ['Hard drop', 'Flick down'], ['Hold', 'Flick up'],
+    ] : [
       ['Move', '← → / A D / D-pad'], ['Soft drop', '↓ / S'], ['Hard drop', 'Space / D-pad up / Y'],
       ['Rotate right', '↑ / X / W / A'], ['Rotate left', 'Z / Q / Ctrl / B'], ['Hold', 'C / Shift / LB RB'],
       ['Leave match', 'Esc'], ['Network stats', 'F3'],
     ];
     for (const [a, k] of rows) ui.selectable(a, false, { id: a, right: k });
+    if (touch.visible) ui.label('Or use the buttons: hold ← → to keep moving, and the top left button to leave.', { dim: true, size: 14 });
     ui.label('Clearing 2+ lines sends garbage to an opponent. Clearing lines also cancels garbage heading your way.', { dim: true, size: 14 });
     if (ui.button('Back') || ui.back()) screen = 'menu';
   });
@@ -396,6 +434,8 @@ function lobbyScreen() {
 
 function playScreen(width, height, dt) {
   if (!session) { screen = 'lobby'; return 0; }
+  const mine = session.state.players[session.slot];
+  touchControls(confirmLeave || !mine ? null : mine.alive ? 'play' : 'out', session.state.players.length, session.slot, width, height, session.frame);
   session.update(confirmLeave ? 0 : inputBits());
   const m = session.state;
   const views = m.players.map(viewOfSim);
@@ -404,6 +444,7 @@ function playScreen(width, height, dt) {
   const label = countdownLabel(m.frame);
   countdownBeep(label);
   if (label && own) app.batch.text(label, own.x + (W * own.s) / 2, own.y + ((H - HIDDEN) * own.s) / 2, { size: own.s * 3, weight: 900, font: theme.font, align: 'center', baseline: 'middle', color: '#ffffff' });
+  touch.draw(app.batch, { font: theme.font });
   if (ui.back() && !confirmLeave) confirmLeave = true;
   if (confirmLeave) {
     ui.panel('leave', { w: 320, title: 'Leave match?' }, () => {
@@ -445,6 +486,7 @@ function startSolo() {
 }
 
 function soloScreen(width, height, dt) {
+  touchControls(confirmLeave || solo.over ? null : 'play', 1, 0, width, height, solo.frame);
   soloAcc += dt;
   const bits = confirmLeave ? 0 : inputBits();
   let n = 0;
@@ -453,6 +495,7 @@ function soloScreen(width, height, dt) {
   const label = countdownLabel(solo.frame);
   countdownBeep(label);
   if (label && own) app.batch.text(label, own.x + (W * own.s) / 2, own.y + ((H - HIDDEN) * own.s) / 2, { size: own.s * 3, weight: 900, font: theme.font, align: 'center', baseline: 'middle', color: '#ffffff' });
+  touch.draw(app.batch, { font: theme.font });
   if (solo.over && !solo.endedAt) { solo.endedAt = app.time; ui.blockInput(1.2); }
   if (solo.over) {
     ui.panel('solo-over', { w: 320, title: 'Game over' }, () => {
@@ -492,7 +535,7 @@ function debugOverlay() {
 // --- frame ---------------------------------------------------------------------------
 
 // Debug/test hook (used by the end-to-end test; handy in the console too).
-/** @type {any} */ (window).__blockfall = { client, get session() { return session; }, get screen() { return screen; }, get desyncs() { return desyncs; } };
+/** @type {any} */ (window).__blockfall = { client, touch, start: startSolo, get solo() { return solo; }, get session() { return session; }, get screen() { return screen; }, get desyncs() { return desyncs; } };
 
 connect();
 
@@ -505,6 +548,7 @@ app.run(({ dt, width, height }) => {
   if (session && screen === 'play') level = session.state.players[Math.max(0, session.slot)]?.level || 1;
   if (solo && screen === 'solo') level = solo.players[0].level;
   env.draw();
+  if (screen !== 'play' && screen !== 'solo') touchControls(null, 0, 0, width, height);
 
   switch (screen) {
     case 'connecting':
