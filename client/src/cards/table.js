@@ -16,8 +16,8 @@
 import { drawCard } from './card.js';
 
 /** Default seat colours (cursors, labels, card backs). */
-export const SEAT_COLORS = ['#e63946', '#2a9d8f', '#e9a03b', '#6c63ff', '#d16ba5', '#3a86ff'];
-export const BACK_COLORS = ['#a4161a', '#1f6f66', '#b8691b', '#3d348b', '#8e3b6c', '#1d4e89'];
+export const SEAT_COLORS = ['#e63946', '#2a9d8f', '#e9a03b', '#6c63ff', '#d16ba5', '#3a86ff', '#8ab833', '#8d6e63'];
+export const BACK_COLORS = ['#a4161a', '#1f6f66', '#b8691b', '#3d348b', '#8e3b6c', '#1d4e89', '#55751c', '#4e342e'];
 
 /**
  * @typedef {{i?: number, s: number, r: number}} CardView
@@ -217,6 +217,12 @@ export class CardTable {
     if (!this.state || !this.held) return null;
     const known = this.state.ack >= this.seq; // drop flags describe this card
     let best = null, bd = Infinity;
+    // Still over the pile it came from: that one wins unless another is nearer.
+    const from = this.pile(this.held.from);
+    if (from && this._hit(from, this.px, this.py)) {
+      const [fx, fy] = this._topPos(from, 0);
+      bd = Math.hypot(fx - this.px, fy - this.py);
+    }
     for (const p of this.state.piles) {
       if (p.id === this.held.from) continue;
       const ok = known ? p.d : (p.o === this.seat || p.o < 0);
