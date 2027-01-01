@@ -7,11 +7,11 @@ Each person plays one footballer. Matches kick off at 7am and 7pm New Zealand ti
 - `server/rules.js`: the game's rules, built from TypeScript and run with goja. **Don't edit it.** It and `client/` come from the Prospect repository (`npm run build:online`).
 - `server/testdata/same.json`: what the rules answered in Node. A test checks they answer the same here.
 
-## Before it goes live
+## How it's set up
 
-1. **nginx:** it has no `/ws`. It needs `/games/prospect-online/api` passed to the game's port as `/api`, with `proxy_set_header X-Real-IP $remote_addr;`. New players are limited to 5 a day per connection, so without that header the whole site would share one limit.
-2. **The games page:** `manifest.json` gives it a port, and also lists it at `/games/`. It's meant to be unlisted during the friends test.
-3. **Port:** 8210. Change it in `manifest.json` if that's taken.
+- `"api": true` in `manifest.json` makes genconf pass `/games/prospect-online/api` to the server, with `X-Real-IP`. New players are limited to 5 a day per connection, so without that header the whole site would share one limit. It has no `/ws`.
+- `"hidden": true` keeps it off the `/games/` page. Remove that line to list it.
+- It uses port 8210.
 
 ## Running it
 
