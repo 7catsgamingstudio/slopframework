@@ -1,0 +1,10 @@
+{
+  "name": "prospect-online",
+  "title": "Prospect",
+  "description": "An idle football career in one shared world. Play one footballer from 16 to retirement: set your week, and matches kick off at 7am and 7pm New Zealand time.",
+  "players": "any",
+  "port": 8210,
+  "color": "#8fd16a",
+  "api": true,
+  "hidden": true
+}

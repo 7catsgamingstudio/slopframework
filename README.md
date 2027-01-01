@@ -116,7 +116,7 @@ Pages use relative paths (`../lib/slop/index.js`), and the library finds the ide
 
 ## Adding a game
 
-1. Create `games/<name>/manifest.json` (name, title, description, players, a unique port) and `games/<name>/client/index.html`.
+1. Create `games/<name>/manifest.json` (name, title, description, players, a unique port; optionally `"api": true` to pass `/games/<name>/api` to the server too, and `"hidden": true` to leave it out of the directory) and `games/<name>/client/index.html`.
 2. If it needs a server, create `cmd/<name>/main.go` using `server/game`, and register it in `cmd/dev/main.go`. Define a room kind, embed `game.Lobby` for the usual lobby → match → results flow, and pick a networking mode:
    - **rollback** for fast, deterministic games with few players (fighting, versus puzzles);
    - **state sync + input queue** for server-authoritative games where clients predict their own entity (racing, action);

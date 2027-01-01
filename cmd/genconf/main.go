@@ -21,6 +21,8 @@ type manifest struct {
 	Players     string `json:"players"`
 	Port        int    `json:"port"`
 	Color       string `json:"color,omitempty"`
+	API         bool   `json:"api,omitempty"`    // the server also answers plain requests at /api
+	Hidden      bool   `json:"hidden,omitempty"` // runs as usual, but is left out of the directory
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -39,6 +41,14 @@ location = /games/%[1]s/ws {
 location = /games/%[1]s/status {
     proxy_pass http://127.0.0.1:%[2]d/status;
     proxy_set_header Host $http_host;
+}
+`
+
+// Added for games with "api": true.
+const apiTemplate = `location = /games/%[1]s/api {
+    proxy_pass http://127.0.0.1:%[2]d/api;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
 }
 `
 
@@ -78,11 +88,20 @@ func main() {
 
 	must(os.MkdirAll(filepath.Join(*out, "www", "games"), 0o755))
 	must(os.MkdirAll(filepath.Join(*out, "nginx", "games"), 0o755))
-	b, _ := json.MarshalIndent(map[string]any{"games": games}, "", "  ")
+	listed := []manifest{}
+	for _, g := range games {
+		if !g.Hidden {
+			listed = append(listed, g)
+		}
+	}
+	b, _ := json.MarshalIndent(map[string]any{"games": listed}, "", "  ")
 	must(os.WriteFile(filepath.Join(*out, "www", "games", "games.json"), b, 0o644))
 	list := ""
 	for _, g := range games {
 		conf := fmt.Sprintf(locTemplate, g.Name, g.Port)
+		if g.API {
+			conf += fmt.Sprintf(apiTemplate, g.Name, g.Port)
+		}
 		must(os.WriteFile(filepath.Join(*out, "nginx", "games", g.Name+".conf"), []byte(conf), 0o644))
 		list += fmt.Sprintf("%s %d\n", g.Name, g.Port)
 	}

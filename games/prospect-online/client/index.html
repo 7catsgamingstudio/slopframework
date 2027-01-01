@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prospect</title>
+    <script type="module" crossorigin src="./assets/index-BpY0EOQC.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-C3NzeNgU.css">
+  </head>
+  <body>
+    <div id="bar" hidden>
+      <div id="top">
+        <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M13 5 3 11l4 7 4-2V5zM27 5l10 6-4 7-4-2V5z" class="trim" /><path d="M13 5c2 4 12 4 14 0l2 1v30H11V6z" class="shirt" /><text id="top-number" x="20" y="28" text-anchor="middle" font-size="13" font-weight="bold" class="trim"></text></svg>
+        <p><strong id="top-name"></strong><small id="top-club"></small><small id="top-kick-off"></small></p>
+      </div>
+      <nav id="tabs" aria-label="Pages">
+        <a href="#/week"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>This week<span class="alert" id="week-alert" hidden>, something needs you</span></a>
+        <a href="#/match"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8l4 3-1.5 4.5h-5L8 11zM12 8V3M16 11l5-1M14.500 15.500l3 4M9.500 15.500l-3 4M8 11l-5-1"/></svg>Match</a>
+        <a href="#/club"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4L3 7l2 4 2-1v10h10V10l2 1 2-4-5-3c-1 2.500-7 2.500-8 0z"/></svg>Club</a>
+        <a href="#/world"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0zM7 5H4c0 4 1 5 3 5M17 5h3c0 4-1 5-3 5M12 14v4M8 20h8"/></svg>World</a>
+        <a href="#/you"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1-5 4-6 8-6s7 1 8 6"/></svg>You</a>
+      </nav>
+    </div>
+
+    <h1>Prospect</h1>
+    <p id="notice" role="status"></p>
+
+    <details id="help" data-in="you">
+      <summary>How to play</summary>
+      <p>You are a young footballer, and this is your career <span id="career-span">from 16 to 19</span>. Play well, win a place in the team and see how far you get. You don't need to know football.</p>
+      <ol>
+        <li><strong>Read "This week".</strong> It says what's at stake, such as tired legs, a knock (a small injury) or a scout watching.</li>
+        <li><strong>Spend 5 energy.</strong> Training makes you better for good, but tires you. Recovery rests you. Match prep helps in this week's match. Time with the manager helps you get picked. You can never do it all, and what makes sense changes from week to week.</li>
+        <li class="idle" hidden><strong>Come back after the match.</strong> Matches kick off at 7am and 7pm, whether or not you're here. You get a rating out of 10 and the moments that decided it, each with a reason. Your plan stays the same until you change it.</li>
+        <li class="solo"><strong>Play the week.</strong> The match plays itself. You get a rating out of 10 and the moments that decided it, each with a reason.</li>
+      </ol>
+      <p>A rival wants your place in the team. If the manager picks them, you still come on late in the match.</p>
+      <p class="idle" hidden>Each season is 30 matches, which takes about 15 days. Halfway through you choose whether to stay or move club. You start each season yourself, so the game waits for you in between. It saves itself in this browser.</p>
+      <p class="solo">Each season is 30 weeks, and halfway through you choose whether to stay or move club. Three seasons take about an hour. The game saves itself in this browser, so you can stop and come back whenever you like.</p>
+      <p class="shared" hidden>The world is full of clubs, each with a squad of 22. You are one player in it, other people are some of the others, and the computer plays the rest. Every manager picks the best of the squad each week, whoever is playing them.</p>
+      <p class="shared" hidden>A season is 30 matches, about 15 days. Every summer and halfway through every season you choose: stay, go on loan or transfer. You have until the next kick-off to answer. You are at your best in your late twenties, and you can retire from 31.</p>
+    </details>
+
+    <section id="missed" hidden data-in="week">
+      <h2>While you were away</h2>
+      <p id="missed-text"></p>
+      <ul id="missed-news"></ul>
+      <h3 id="missed-recent-title"></h3>
+      <ul id="missed-recent"></ul>
+      <button type="button" id="missed-done">Got it</button>
+    </section>
+
+    <section id="world" hidden data-in="world">
+      <h2>The world</h2>
+      <p id="world-news"></p>
+      <p><strong id="world-kick-off"></strong></p>
+    </section>
+
+    <section id="account" hidden data-in="you">
+      <h2>Your account</h2>
+      <p id="account-who"></p>
+      <p><button type="button" id="account-add">Add a username and password</button> <button type="button" id="account-in">Sign in</button> <button type="button" id="account-out">Sign out</button></p>
+      <form id="account-form" hidden>
+        <h3 id="account-form-title"></h3>
+        <p id="account-help"></p>
+        <p><label for="username"><strong>Username</strong></label><br /><input id="username" required minlength="3" maxlength="20" pattern="[a-zA-Z0-9_.\-]+" title="3 to 20 letters, numbers, or _ . -" autocomplete="username" /></p>
+        <p><label for="password"><strong>Password</strong></label><br /><input id="password" type="password" required minlength="6" /></p>
+        <p id="account-again"><label for="password-again"><strong>Password again</strong></label><br /><input id="password-again" type="password" autocomplete="new-password" /></p>
+        <p id="account-message" role="status"></p>
+        <p><button id="account-go"></button> <button type="button" id="account-cancel">Cancel</button></p>
+      </form>
+    </section>
+
+    <form id="create" hidden>
+      <h2>Make your player</h2>
+      <p id="create-when"></p>
+      <p>You are 16, and three clubs want you in their academy.</p>
+      <p id="replaces"></p>
+      <p><label for="name"><strong>Name</strong></label><br /><input id="name" required maxlength="30" autocomplete="off" /></p>
+      <fieldset>
+        <legend>Position</legend>
+        <label><input type="radio" name="position" value="defender" required /> <strong>Defender</strong>: stop them scoring. Leans on Body, then Reading the game</label>
+        <label><input type="radio" name="position" value="midfielder" /> <strong>Midfielder</strong>: run the game. Leans on Ball skills, then Reading the game</label>
+        <label><input type="radio" name="position" value="striker" /> <strong>Striker</strong>: score goals. Leans on all three equally</label>
+      </fieldset>
+      <fieldset>
+        <legend>What you're best at</legend>
+        <p><small>This starts a bit higher and the other two a bit lower. You can train any of them later.</small></p>
+        <label><input type="radio" name="strongest" value="body" required /> <strong>Body</strong>: pace and stamina</label>
+        <label><input type="radio" name="strongest" value="ball" /> <strong>Ball skills</strong>: passing, control and shooting</label>
+        <label><input type="radio" name="strongest" value="mind" /> <strong>Reading the game</strong>: positioning and composure</label>
+      </fieldset>
+      <h2>Choose your academy</h2>
+      <p id="offers-first" hidden>Pick a position first, and your offers appear here.</p>
+      <div id="offers"></div>
+      <p><button type="button" id="keep"></button></p>
+    </form>
+
+    <main id="game" hidden>
+
+    <section id="clock" hidden>
+      <p id="away"></p>
+      <p><strong id="kick-off"></strong></p>
+      <p id="standing"></p>
+    </section>
+
+    <section id="season-end" hidden data-in="week">
+      <h2 id="season-end-title"></h2>
+      <p id="season-end-you"></p>
+      <ul id="season-end-moves"></ul>
+      <p>How you grew this season:</p>
+      <ul id="season-end-growth"></ul>
+      <button type="button" id="next-season"></button>
+      <p>Done for now? <a href="#feedback">Tell Ben what you thought</a>.</p>
+    </section>
+
+    <section id="summary" hidden data-in="week">
+      <h2 id="summary-title"></h2>
+      <p id="summary-you"></p>
+      <div class="scroll"><table id="summary-table"></table></div>
+      <h3>How you grew</h3>
+      <ul id="summary-growth"></ul>
+      <p id="summary-best"></p>
+      <p id="summary-gap"></p>
+      <p>Before you make a new player: <a href="#feedback">tell Ben what you thought</a>.</p>
+      <button type="button" id="again">Make a new player</button>
+    </section>
+
+    <p id="match-none" data-in="match" hidden>Your line-ups and rating appear here after your first match.</p>
+
+    <section id="match" hidden data-in="match">
+      <h2 id="match-title"></h2>
+      <p id="match-scorers"></p>
+      <div class="lineups">
+        <div><h3 id="match-home"></h3><table id="lineup-home"></table></div>
+        <div><h3 id="match-away"></h3><table id="lineup-away"></table></div>
+      </div>
+      <p class="key"><span class="you">You</span> <span class="real">Real player ◆</span> <span>Computer player</span> <span>⚽ Goal</span> <span>★ Best player</span></p>
+    </section>
+
+    <section id="report" aria-live="polite" hidden data-in="match">
+      <h2 id="report-title"></h2>
+      <p><strong id="rating"></strong></p>
+      <ul id="moments"></ul>
+      <h2>Your place in the team</h2>
+      <ul id="selection"></ul>
+      <h2>What your week changed</h2>
+      <ul id="changes"></ul>
+    </section>
+
+    <section id="skills" data-in="you">
+      <h2 id="player"></h2>
+      <dl>
+        <dt>Body</dt><dd id="skill-body"></dd>
+        <dt>Ball skills</dt><dd id="skill-ball"></dd>
+        <dt>Reading the game</dt><dd id="skill-mind"></dd>
+        <dt>Legs</dt><dd id="legs"></dd>
+        <dt>The manager</dt><dd id="trust"></dd>
+      </dl>
+      <p><small>Skills go up to 20, and grow slower once they pass 12.</small></p>
+    </section>
+
+    <section id="squad" hidden data-in="club">
+      <h2 id="squad-title"></h2>
+      <p><label for="squad-club"><strong>Look at</strong></label> <select id="squad-club"></select></p>
+      <div class="scroll"><table id="squad-table"></table></div>
+      <p><small>Abl ability, Apps matches started (and times they came on late), Gls goals, Av average rating, Last their rating last match. Real people are marked (real). Pick any club here or in the league table.</small></p>
+      <h3>Club news</h3>
+      <ul id="squad-news"></ul>
+      <details>
+        <summary>Comings and goings this season</summary>
+        <ul id="squad-moves"></ul>
+      </details>
+    </section>
+
+    <section id="best" hidden data-in="world">
+      <h2>Real players this week</h2>
+      <table id="best-table"></table>
+      <p><small>The best-rated real players in the world last match. Pick a club to see its squad.</small></p>
+    </section>
+
+    <section id="window" hidden data-in="week">
+      <h2 id="window-title">Halfway through the season: your next move</h2>
+      <p><span id="window-when">You get one decision like this each season.</span> Once you choose, you can't change it.</p>
+      <div id="moves"></div>
+    </section>
+
+    <section id="situation" data-in="week">
+      <h2>This week</h2>
+      <ul id="stakes"></ul>
+      <p id="coming-up"></p>
+    </section>
+
+    <section id="place" data-in="week">
+      <h2 id="place-title"></h2>
+      <p id="place-rank" hidden></p>
+      <div id="place-row" aria-hidden="true" hidden></div>
+      <p id="place-week" hidden></p>
+      <table id="place-table"></table>
+      <p><small>The manager compares you on these every week. Form is your recent ratings. If you don't start, you come on late.</small></p>
+    </section>
+
+    <section id="plan" data-in="week">
+      <h2><span id="week"></span>: <span id="left"></span></h2>
+      <p id="fixture"></p>
+      <div class="spend">
+        <p><strong>Training</strong><small>Grows a skill for good, but tires you</small></p>
+        <button type="button" id="less-training" aria-label="Less: Training">−</button>
+        <output id="n-training" aria-label="Training points">0</output>
+        <button type="button" id="more-training" aria-label="More: Training">+</button>
+      </div>
+      <div class="spend">
+        <p><strong>Recovery</strong><small>Freshens your legs and heals knocks, but nothing grows</small></p>
+        <button type="button" id="less-recovery" aria-label="Less: Recovery">−</button>
+        <output id="n-recovery" aria-label="Recovery points">0</output>
+        <button type="button" id="more-recovery" aria-label="More: Recovery">+</button>
+      </div>
+      <div class="spend">
+        <p><strong>Match prep</strong><small>Better odds in this week's key moments</small></p>
+        <button type="button" id="less-prep" aria-label="Less: Match prep">−</button>
+        <output id="n-prep" aria-label="Match prep points">0</output>
+        <button type="button" id="more-prep" aria-label="More: Match prep">+</button>
+      </div>
+      <div class="spend">
+        <p><strong>The manager</strong><small>Helps you get picked, not play better. The trust only lasts if you then play well</small></p>
+        <button type="button" id="less-manager" aria-label="Less: The manager">−</button>
+        <output id="n-manager" aria-label="The manager points">0</output>
+        <button type="button" id="more-manager" aria-label="More: The manager">+</button>
+      </div>
+      <p id="preview"></p>
+      <p><strong id="chances"></strong></p>
+    </section>
+
+    <fieldset id="focus" data-in="week">
+      <legend>Training improves</legend>
+      <label><input type="radio" name="focus" id="focus-body" /> <strong>Body</strong>: pace and stamina</label>
+      <label><input type="radio" name="focus" id="focus-ball" /> <strong>Ball skills</strong>: passing, control and shooting</label>
+      <label><input type="radio" name="focus" id="focus-mind" /> <strong>Reading the game</strong>: positioning and composure</label>
+    </fieldset>
+
+    <button type="button" id="play"></button>
+
+    <section data-in="world">
+      <h2 id="my-table-title"></h2>
+      <table id="my-table"></table>
+      <p><small id="table-help"></small></p>
+      <details>
+        <summary id="other-table-title"></summary>
+        <table id="other-table"></table>
+      </details>
+    </section>
+
+    <section id="career" data-in="you" hidden>
+      <h2>Your career so far</h2>
+      <div class="scroll"><table id="career-table"></table></div>
+    </section>
+
+    <section id="retire" hidden data-in="you">
+      <h2>Retirement</h2>
+      <p id="retire-text"></p>
+      <button type="button" id="retire-button"></button>
+    </section>
+
+    <section id="feedback">
+      <h2>Stopping? Tell Ben what you thought</h2>
+      <p>This copies how far you got and a few short questions. Paste it into a message to Ben and add your answers. Nothing is sent by itself.</p>
+      <button type="button" id="copy-feedback">Copy feedback for Ben</button>
+      <p id="copied" role="status"></p>
+      <textarea id="feedback-text" aria-label="Feedback for Ben" rows="12" readonly hidden></textarea>
+    </section>
+
+    <p><button type="button" id="restart">Start again</button></p>
+    </main>
+
+    <section id="world-testing" hidden>
+        <p><strong>For testing only</strong></p>
+        <button type="button" id="world-play">Play the next match now</button>
+        <p><a id="world-another" target="_blank">Play as someone else in a new tab</a></p>
+        <p><button type="button" id="world-pretend">Add 5 pretend players</button> <button type="button" id="world-reset">New world</button></p>
+    </section>
+  </body>
+</html>
