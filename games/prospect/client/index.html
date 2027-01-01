@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prospect</title>
+    <script type="module" crossorigin src="./assets/index-D8uK6FEQ.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-s_J8_E9Y.css">
+  </head>
+  <body>
+    <h1>Prospect</h1>
+    <p id="notice" role="status"></p>
+
+    <details id="help">
+      <summary>How to play</summary>
+      <p>You are a young footballer, and this is your career from 16 to 19. Play well, win a place in the team and see how far you get. You don't need to know football.</p>
+      <ol>
+        <li><strong>Read "This week".</strong> It says what's at stake, such as tired legs, a knock (a small injury) or a scout watching.</li>
+        <li><strong>Spend 5 energy.</strong> Training makes you better for good, but tires you. Recovery rests you. Match prep helps in this week's match. Time with the manager helps you get picked. You can never do it all, and what makes sense changes from week to week.</li>
+        <li><strong>Play the week.</strong> The match plays itself. You get a rating out of 10 and the moments that decided it, each with a reason.</li>
+      </ol>
+      <p>A rival wants your place in the team. If the manager picks them, you still come on late in the match.</p>
+      <p>Each season is 30 weeks, and halfway through you choose whether to stay or move club. Three seasons take about an hour. The game saves itself in this browser, so you can stop and come back whenever you like.</p>
+    </details>
+
+    <form id="create" hidden>
+      <h2>Make your player</h2>
+      <p>You are 16, and three clubs want you in their academy.</p>
+      <p id="replaces"></p>
+      <p><label for="name"><strong>Name</strong></label><br /><input id="name" required maxlength="30" autocomplete="off" /></p>
+      <fieldset>
+        <legend>Position</legend>
+        <label><input type="radio" name="position" value="defender" required /> <strong>Defender</strong>: stop them scoring. Leans on Body, then Reading the game</label>
+        <label><input type="radio" name="position" value="midfielder" /> <strong>Midfielder</strong>: run the game. Leans on Ball skills, then Reading the game</label>
+        <label><input type="radio" name="position" value="striker" /> <strong>Striker</strong>: score goals. Leans on all three equally</label>
+      </fieldset>
+      <fieldset>
+        <legend>What you're best at</legend>
+        <p><small>This starts a bit higher and the other two a bit lower. You can train any of them later.</small></p>
+        <label><input type="radio" name="strongest" value="body" required /> <strong>Body</strong>: pace and stamina</label>
+        <label><input type="radio" name="strongest" value="ball" /> <strong>Ball skills</strong>: passing, control and shooting</label>
+        <label><input type="radio" name="strongest" value="mind" /> <strong>Reading the game</strong>: positioning and composure</label>
+      </fieldset>
+      <h2>Choose your academy</h2>
+      <div id="offers"></div>
+      <p><button type="button" id="keep"></button></p>
+    </form>
+
+    <main id="game" hidden>
+
+    <section id="season-end" hidden>
+      <h2 id="season-end-title"></h2>
+      <p id="season-end-you"></p>
+      <ul id="season-end-moves"></ul>
+      <p>How you grew this season:</p>
+      <ul id="season-end-growth"></ul>
+      <button type="button" id="next-season"></button>
+      <p>Done for now? <a href="#feedback">Tell Ben what you thought</a>.</p>
+    </section>
+
+    <section id="summary" hidden>
+      <h2 id="summary-title"></h2>
+      <p id="summary-you"></p>
+      <table id="summary-table"></table>
+      <h3>How you grew</h3>
+      <ul id="summary-growth"></ul>
+      <p id="summary-best"></p>
+      <p id="summary-gap"></p>
+      <p>Before you make a new player: <a href="#feedback">tell Ben what you thought</a>.</p>
+      <button type="button" id="again">Make a new player</button>
+    </section>
+
+    <section id="report" aria-live="polite" hidden>
+      <h2 id="report-title"></h2>
+      <p><strong id="rating"></strong></p>
+      <ul id="moments"></ul>
+      <h2>Your place in the team</h2>
+      <ul id="selection"></ul>
+      <h2>What your week changed</h2>
+      <ul id="changes"></ul>
+    </section>
+
+    <section>
+      <h2 id="player"></h2>
+      <dl>
+        <dt>Body</dt><dd id="skill-body"></dd>
+        <dt>Ball skills</dt><dd id="skill-ball"></dd>
+        <dt>Reading the game</dt><dd id="skill-mind"></dd>
+        <dt>Legs</dt><dd id="legs"></dd>
+        <dt>The manager</dt><dd id="trust"></dd>
+      </dl>
+      <p><small>Skills go up to 20, and grow slower once they pass 12.</small></p>
+    </section>
+
+    <section id="window" hidden>
+      <h2>Halfway through the season: your next move</h2>
+      <p>You get one decision like this each season. Once you choose, you can't change it.</p>
+      <div id="moves"></div>
+    </section>
+
+    <section id="situation">
+      <h2>This week</h2>
+      <ul id="stakes"></ul>
+      <p id="coming-up"></p>
+    </section>
+
+    <section id="place">
+      <h2 id="place-title"></h2>
+      <table id="place-table"></table>
+      <p><small>The manager compares you on these every week. Form is your recent ratings. If you don't start, you come on late.</small></p>
+    </section>
+
+    <section id="plan">
+      <h2><span id="week"></span>: <span id="left"></span></h2>
+      <p id="fixture"></p>
+      <div class="spend">
+        <p><strong>Training</strong><small>Grows a skill for good, but tires you</small></p>
+        <button type="button" id="less-training" aria-label="Less: Training">−</button>
+        <output id="n-training" aria-label="Training points">0</output>
+        <button type="button" id="more-training" aria-label="More: Training">+</button>
+      </div>
+      <div class="spend">
+        <p><strong>Recovery</strong><small>Freshens your legs and heals knocks, but nothing grows</small></p>
+        <button type="button" id="less-recovery" aria-label="Less: Recovery">−</button>
+        <output id="n-recovery" aria-label="Recovery points">0</output>
+        <button type="button" id="more-recovery" aria-label="More: Recovery">+</button>
+      </div>
+      <div class="spend">
+        <p><strong>Match prep</strong><small>Better odds in this week's key moments</small></p>
+        <button type="button" id="less-prep" aria-label="Less: Match prep">−</button>
+        <output id="n-prep" aria-label="Match prep points">0</output>
+        <button type="button" id="more-prep" aria-label="More: Match prep">+</button>
+      </div>
+      <div class="spend">
+        <p><strong>The manager</strong><small>Helps you get picked, not play better. The trust only lasts if you then play well</small></p>
+        <button type="button" id="less-manager" aria-label="Less: The manager">−</button>
+        <output id="n-manager" aria-label="The manager points">0</output>
+        <button type="button" id="more-manager" aria-label="More: The manager">+</button>
+      </div>
+      <p id="preview"></p>
+      <p><strong id="chances"></strong></p>
+    </section>
+
+    <fieldset id="focus">
+      <legend>Training improves</legend>
+      <label><input type="radio" name="focus" id="focus-body" /> <strong>Body</strong>: pace and stamina</label>
+      <label><input type="radio" name="focus" id="focus-ball" /> <strong>Ball skills</strong>: passing, control and shooting</label>
+      <label><input type="radio" name="focus" id="focus-mind" /> <strong>Reading the game</strong>: positioning and composure</label>
+    </fieldset>
+
+    <button type="button" id="play"></button>
+
+    <section>
+      <h2 id="my-table-title"></h2>
+      <table id="my-table"></table>
+      <p><small id="table-help"></small></p>
+      <details>
+        <summary id="other-table-title"></summary>
+        <table id="other-table"></table>
+      </details>
+    </section>
+
+    <section id="feedback">
+      <h2>Stopping? Tell Ben what you thought</h2>
+      <p>This copies how far you got and five short questions. Paste it into a message to Ben and add your answers. Nothing is sent by itself.</p>
+      <button type="button" id="copy-feedback">Copy feedback for Ben</button>
+      <p id="copied" role="status"></p>
+      <textarea id="feedback-text" aria-label="Feedback for Ben" rows="12" readonly hidden></textarea>
+    </section>
+
+    <p><button type="button" id="restart">Start again</button></p>
+    </main>
+  </body>
+</html>
