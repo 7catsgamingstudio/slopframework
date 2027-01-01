@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a deployable dist/ directory:
-#   dist/bin/        identity + one binary per game (linux, static)
+#   dist/bin/        identity + one binary per Go game (linux, static)
+#   dist/node/       <name>/<hash>/ with the files of each Node game's server
 #   dist/www/games/  directory page, lib/slop/ client library, <name>/ client files
 #   dist/nginx/      slop.conf (include inside a server block) + per-game locations
 #   dist/games.list  "name port" lines read by start.sh
@@ -33,10 +34,15 @@ echo "building binaries ($GOOS/$GOARCH)"
 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$OUT/bin/identity" ./cmd/identity
 for dir in games/*/; do
   name="$(basename "$dir")"
-  if [ -d "cmd/$name" ]; then
+  if [ -f "games/$name/server/main.js" ]; then
+    [ ! -d "cmd/$name" ] || { echo "error: $name has both cmd/$name and games/$name/server/main.js" >&2; exit 1; }
+    command -v node >/dev/null || { echo "error: node not found in PATH (needed for $name)" >&2; exit 1; }
+    [ -d server-js/node_modules/ws ] || (cd server-js && npm ci --omit=dev --no-audit --no-fund)
+    node --experimental-vm-modules --no-warnings deploy/bundle-node.mjs "$name" "$OUT/node"
+  elif [ -d "cmd/$name" ]; then
     go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$OUT/bin/$name" "./cmd/$name"
   else
-    echo "warning: games/$name has no cmd/$name; no server binary built" >&2
+    echo "warning: games/$name has no cmd/$name or games/$name/server/main.js; no server built" >&2
   fi
 done
 

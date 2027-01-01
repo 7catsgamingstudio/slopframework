@@ -2,7 +2,7 @@
 # Build and copy to a VM over a single SSH connection, then restart the
 # servers whose program changed (the others keep running, matches and all).
 #   deploy/deploy.sh user@host [/srv/slop]
-# Needs only ssh + tar on both ends (one password prompt if you use passwords).
+# Needs only ssh + tar on both ends, and Node 22.13+ on the VM if a game has a Node server (one password prompt if you use passwords).
 # The remote user needs write access to the install root. nginx config is
 # copied into ROOT/nginx; install it once as described in deploy/nginx.conf.
 set -euo pipefail
@@ -13,14 +13,14 @@ deploy/build.sh "$ROOT"
 
 # Unpack into a staging dir, then swap and update, so a failed upload never
 # leaves a half-written install. Running servers keep their old (unlinked)
-# binary until start.sh update replaces them. data/ and logs/ are never touched.
+# binary (Node servers: their loaded code) until start.sh update replaces them. data/ and logs/ are never touched.
 REMOTE=$(cat <<SH
 set -e
 mkdir -p '$ROOT' || { echo "cannot create $ROOT: run 'sudo mkdir -p $ROOT && sudo chown \$(whoami) $ROOT' on the VM"; exit 1; }
 cd '$ROOT'
 rm -rf .incoming && mkdir .incoming
 tar -xzf - -C .incoming
-rm -rf bin www nginx games.list start.sh
+rm -rf bin node www nginx games.list start.sh
 mv .incoming/* . && rmdir .incoming
 chmod +x bin/* start.sh   # Windows builds carry no executable bit
 failed=0; ./start.sh update || failed=1
