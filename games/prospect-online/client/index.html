@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Prospect</title>
-    <script type="module" crossorigin src="./assets/index-BpY0EOQC.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-C3NzeNgU.css">
+    <script type="module" crossorigin src="./assets/index-DDRalNIy.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-KV2yeM1g.css">
   </head>
   <body>
     <div id="bar" hidden>
@@ -131,9 +131,22 @@
     <section id="match" hidden data-in="match">
       <h2 id="match-title"></h2>
       <p id="match-scorers"></p>
-      <div class="lineups">
+      <div id="match-pages" role="group" aria-label="About this match">
+        <button type="button" data-page="lineups" aria-pressed="true">Line-ups</button>
+        <button type="button" data-page="teams" aria-pressed="false">Team stats</button>
+        <button type="button" data-page="players" aria-pressed="false">Player stats</button>
+      </div>
+      <div class="lineups" data-match="lineups">
         <div><h3 id="match-home"></h3><table id="lineup-home"></table></div>
         <div><h3 id="match-away"></h3><table id="lineup-away"></table></div>
+      </div>
+      <div data-match="teams" hidden>
+        <table id="team-stats"></table>
+        <p><small>Shots on target are the ones that go in or need saving. Teams have about 12 shots a match, and 4 on target.</small></p>
+      </div>
+      <div data-match="players" hidden>
+        <table id="player-stats"></table>
+        <p><small>Shots: how many, then how many were on target. Passes: how many reached a teammate, out of how many tried.</small></p>
       </div>
       <p class="key"><span class="you">You</span> <span class="real">Real player ◆</span> <span>Computer player</span> <span>⚽ Goal</span> <span>★ Best player</span></p>
     </section>

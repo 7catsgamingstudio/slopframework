@@ -382,6 +382,50 @@
 		goalsFromAttack: .75,
 		goalsPerStrength: .15,
 		homeBoost: .12,
+		stats: {
+			mostPossession: 75,
+			possessionPerStrength: 2.2,
+			possessionAtHome: 1.5,
+			possessionSwing: 20,
+			shotsPerStrength: .06,
+			attackSwing: .5,
+			corners: 5.1,
+			cornerSwing: .6,
+			fouls: 11,
+			passSwing: .45,
+			accuracyPerRating: .02,
+			accuracySwing: .12,
+			each: {
+				goalkeeper: {
+					saved: 0,
+					wide: 0,
+					passes: 27,
+					accuracy: .57,
+					tackles: 0
+				},
+				defender: {
+					saved: .05,
+					wide: .33,
+					passes: 40,
+					accuracy: .79,
+					tackles: 1.8
+				},
+				midfielder: {
+					saved: .23,
+					wide: .72,
+					passes: 46,
+					accuracy: .81,
+					tackles: 2.1
+				},
+				striker: {
+					saved: .55,
+					wide: 1.15,
+					passes: 31,
+					accuracy: .75,
+					tackles: 1
+				}
+			}
+		},
 		momentsMin: 3,
 		momentsMax: 5,
 		oddsPerSkill: .03,
@@ -505,7 +549,8 @@
 			},
 			bad: {
 				text: "You were clean through but shot wide",
-				effect: -.3
+				effect: -.3,
+				did: "shot"
 			}
 		},
 		{
@@ -683,7 +728,8 @@
 			},
 			bad: {
 				text: "Your long shot went well wide",
-				effect: -.3
+				effect: -.3,
+				did: "shot"
 			}
 		},
 		{
@@ -719,7 +765,8 @@
 			odds: .55,
 			good: {
 				text: "You outworked their midfield and won the ball back",
-				effect: .4
+				effect: .4,
+				did: "tackle"
 			},
 			bad: {
 				text: "You ran out of steam and your man got away",
@@ -787,7 +834,8 @@
 			odds: .6,
 			good: {
 				text: "You won a strong tackle",
-				effect: .4
+				effect: .4,
+				did: "tackle"
 			},
 			bad: {
 				text: "You mistimed a tackle and gave away a free kick",
@@ -819,7 +867,8 @@
 			},
 			bad: {
 				text: "You headed over from a corner",
-				effect: -.2
+				effect: -.2,
+				did: "shot"
 			}
 		}
 	];
@@ -1668,6 +1717,69 @@
 	};
 	/** The best-rated real players of the week, from the whole world. */
 	var bestReal = (lineups, count = 10) => lineups.flatMap((l) => l.sides.flatMap((side, i) => side.filter((r) => r.id !== null).map((r) => _objectSpread2(_objectSpread2({}, r), {}, { club: i === 0 ? l.home : l.away })))).sort((a, b) => b.rating - a.rating || b.goals - a.goals).slice(0, count);
+	// src/sim/stats.ts
+	var toldIn = ({ moments }) => ({
+		missed: moments.filter((m) => m.did === "shot").length,
+		tackles: moments.filter((m) => m.did === "tackle").length
+	});
+	/** The same line-ups with numbers that add up to the score. `gap` is how much stronger the home side is. */
+	function withStats(match, gap, told, seed) {
+		const roll = dice(seed);
+		const swing = (most) => (roll() + roll() - 1) * most;
+		const count = (average) => {
+			const stop = Math.exp(-average);
+			let n = 0;
+			for (let p = roll(); p > stop; p *= roll()) n++;
+			return n;
+		};
+		const s = tuning.stats;
+		const home = Math.round(Math.min(s.mostPossession, Math.max(100 - s.mostPossession, 50 + gap * s.possessionPerStrength + s.possessionAtHome + swing(s.possessionSwing))));
+		const sides = match.sides.map((rows, i) => {
+			const [ball, edge] = i === 0 ? [home / 50, gap] : [2 - home / 50, -gap];
+			const attack = Math.exp(edge * s.shotsPerStrength + (i === 0 ? tuning.homeBoost : -tuning.homeBoost) + swing(s.attackSwing));
+			return rows.map((r) => {
+				var _told$get, _r$id;
+				const usual = s.each[r.role];
+				const time = r.started ? 1 : (90 - tuning.subMinute) / 90;
+				const { missed, tackles } = (_told$get = told.get((_r$id = r.id) !== null && _r$id !== void 0 ? _r$id : -1)) !== null && _told$get !== void 0 ? _told$get : {
+					missed: 0,
+					tackles: 0
+				};
+				const saved = count(usual.saved * time * attack);
+				const wide = Math.max(missed, count(usual.wide * time * attack));
+				const good = r.rating - tuning.baseRating;
+				const passes = Math.max(1, Math.round(usual.passes * time * ball * (1 + swing(s.passSwing))));
+				const passed = Math.round(passes * Math.min(.97, Math.max(.3, usual.accuracy + good * s.accuracyPerRating + swing(s.accuracySwing))));
+				return _objectSpread2(_objectSpread2({}, r), {}, { stats: {
+					shots: r.goals + saved + wide,
+					onTarget: r.goals + saved,
+					passes,
+					passed,
+					saves: 0,
+					tackles: Math.max(tackles, count(usual.tackles * time * (2 - ball)))
+				} });
+			});
+		});
+		const teams = sides.map((rows, i) => {
+			const sum = (of) => rows.reduce((total, r) => total + r.stats[of], 0);
+			const ball = (i === 0 ? home / 50 : 2 - home / 50) * Math.exp(i === 0 ? tuning.homeBoost : -tuning.homeBoost);
+			return {
+				possession: i === 0 ? home : 100 - home,
+				shots: sum("shots"),
+				onTarget: sum("onTarget"),
+				corners: count(s.corners * ball * (1 + swing(s.cornerSwing))),
+				fouls: count(s.fouls)
+			};
+		});
+		sides.forEach((rows, i) => {
+			const keeper = rows.find((r) => r.role === "goalkeeper");
+			if (keeper) keeper.stats.saves = teams[1 - i].onTarget - (i === 0 ? match.them : match.us);
+		});
+		return _objectSpread2(_objectSpread2({}, match), {}, {
+			sides,
+			teams
+		});
+	}
 	// src/sim/squads.ts
 	var roles = ["goalkeeper", ...positions];
 	/** How many of a role start each match. A squad has twice as many. */
@@ -2321,10 +2433,11 @@
 				};
 			})].sort((a, b) => Number(b.started) - Number(a.started) || roles.indexOf(a.role) - roles.indexOf(b.role));
 		};
-		const lineups = scores.map((s) => _objectSpread2(_objectSpread2({
+		const told = new Map([...matches].map(([id, match]) => [id, toldIn(match)]));
+		const lineups = scores.map((s) => withStats(_objectSpread2(_objectSpread2({
 			season,
 			week
-		}, s), {}, { sides: [played(s.home), played(s.away)] }));
+		}, s), {}, { sides: [played(s.home), played(s.away)] }), clubs[s.home].strength - clubs[s.away].strength, told, weekly + 4 + (s.home + 1) * 0xec4ba7));
 		let next = setTables(_objectSpread2(_objectSpread2({}, world), {}, {
 			week: week + 1,
 			members,
