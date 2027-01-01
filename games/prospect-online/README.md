@@ -16,7 +16,7 @@ Each person plays one footballer. Matches kick off at 7am and 7pm New Zealand ti
 ## Running it
 
 - It keeps one world in `data/prospect-online.db`. Each day it copies that to `data/prospect-online-backup-DATE.db` and keeps the last 7. They are on the same machine, so copy one elsewhere now and then.
-- After a restart it plays any matches it missed. `start.sh` doesn't start anything after a reboot, so something has to run it.
+- After a restart it plays any matches it missed, so turn on the systemd services (see "Crashes and reboots" in the main README) and a crash or reboot costs nothing.
 - Never use `-testing` on the real site. It lets anyone play matches early or start a new world.
 - It isn't in `cmd/dev`.
 
