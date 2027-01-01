@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Prospect</title>
-    <script type="module" crossorigin src="./assets/index-ChoxlzvR.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-C2MTj6Jo.css">
+    <script type="module" crossorigin src="./assets/index-ChfbriN-.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CdPeGhpZ.css">
   </head>
   <body>
     <div id="bar" hidden>
@@ -37,7 +37,7 @@
       <p>A rival wants your place in the team. If the manager picks them, you still come on late in the match.</p>
       <p class="idle" hidden>Each season is 30 matches, which takes about 15 days. Halfway through you choose whether to stay or move club. You start each season yourself, so the game waits for you in between. It saves itself in this browser.</p>
       <p class="solo">Each season is 30 weeks, and halfway through you choose whether to stay or move club. Three seasons take about an hour. The game saves itself in this browser, so you can stop and come back whenever you like.</p>
-      <p class="shared" hidden>The world is full of clubs, each with a squad of 22. You are one player in it, other people are some of the others, and the computer plays the rest. Every manager picks the best of the squad each week, whoever is playing them.</p>
+      <p class="shared" hidden>The world is full of clubs, each with a squad of 20 to 25 and a formation its manager likes. You are one player in it, other people are some of the others, and the computer plays the rest. Every manager picks the best of the squad each week, whoever is playing them.</p>
       <p class="shared" hidden>A season is 30 matches, about 15 days. Every summer and halfway through every season you choose: stay, go on loan or transfer. You have until the next kick-off to answer. You are at your best in your late twenties, and you can retire from 31.</p>
     </details>
 
@@ -139,8 +139,8 @@
         <button type="button" data-page="players" aria-pressed="false">Player stats</button>
       </div>
       <div class="lineups" data-match="lineups">
-        <div><h3 id="match-home"></h3><table id="lineup-home"></table></div>
-        <div><h3 id="match-away"></h3><table id="lineup-away"></table></div>
+        <div><h3 id="match-home"></h3><p id="shape-home"></p><table id="lineup-home"></table></div>
+        <div><h3 id="match-away"></h3><p id="shape-away"></p><table id="lineup-away"></table></div>
       </div>
       <div data-match="teams" hidden>
         <table id="team-stats"></table>
@@ -177,6 +177,7 @@
 
     <section id="squad" hidden data-in="club">
       <h2 id="squad-title"></h2>
+      <p id="squad-shape"></p>
       <p><label for="squad-club"><strong>Look at</strong></label> <select id="squad-club"></select></p>
       <div class="scroll"><table id="squad-table"></table></div>
       <p><small>Abl ability, Apps matches started (and times they came on late), Gls goals, Av average rating, Last their rating last match. Real people are marked (real). Pick any club here or in the league table.</small></p>

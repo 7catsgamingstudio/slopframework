@@ -320,11 +320,17 @@
 		baseRating: 6,
 		averageSkill: 8,
 		ratingPerSkill: .25,
-		places: {
-			defender: 4,
-			midfielder: 3,
-			striker: 3
+		formations: {
+			"4-3-3": 35,
+			"4-4-2": 25,
+			"3-5-2": 15,
+			"3-4-3": 15,
+			"5-3-2": 10
 		},
+		smallestSquad: 20,
+		biggestSquad: 25,
+		squadPerStrength: .4,
+		squadSpread: 3,
 		peakAtWeakest: 8,
 		peakPerStrength: .25,
 		peakCurve: .06,
@@ -1660,8 +1666,41 @@
 	}
 	// src/sim/squads.ts
 	var roles = ["goalkeeper", ...positions];
-	/** How many of a role start each match. A squad has twice as many. */
-	var startersFor = (role) => role === "goalkeeper" ? 1 : tuning.places[role];
+	/** Every club was like this before Bucket 19, and stays like it until its next summer. */
+	var usualSetup = {
+		formation: "4-3-3",
+		places: {
+			goalkeeper: 2,
+			defender: 8,
+			midfielder: 6,
+			striker: 6
+		}
+	};
+	/** How many of a role start each match. */
+	var startersFor = (role, formation = usualSetup.formation) => role === "goalkeeper" ? 1 : Number(formation.split("-")[positions.indexOf(role)]);
+	/** The same club in the same world always gets the same one. */
+	function newSetup(club, seed) {
+		var _all$find;
+		const roll = dice(seed + club * 67867967 + 5);
+		const all = Object.keys(tuning.formations);
+		let left = roll() * all.reduce((sum, f) => sum + tuning.formations[f], 0);
+		const formation = (_all$find = all.find((f) => (left -= tuning.formations[f]) < 0)) !== null && _all$find !== void 0 ? _all$find : usualSetup.formation;
+		const wanted = tuning.smallestSquad + (clubs[club].strength - 5) * tuning.squadPerStrength + (roll() - .5) * tuning.squadSpread;
+		const size = Math.min(tuning.biggestSquad, Math.max(tuning.smallestSquad, Math.round(wanted)));
+		const places = {
+			goalkeeper: size >= 24 ? 3 : 2,
+			defender: 0,
+			midfielder: 0,
+			striker: 0
+		};
+		for (const role of positions) places[role] = startersFor(role, formation) + 1;
+		const cover = (role) => places[role] / startersFor(role, formation);
+		while (roles.reduce((sum, role) => sum + places[role], 0) < size) places[positions.reduce((a, b) => cover(b) < cover(a) ? b : a)]++;
+		return {
+			formation,
+			places
+		};
+	}
 	var firstNames = [
 		"Alfie",
 		"Amari",
@@ -1785,11 +1824,11 @@
 		};
 	}
 	/** A full squad, from 16-year-olds to veterans. */
-	function newSquad(club, seed) {
+	function newSquad(club, seed, { places } = usualSetup) {
 		const roll = dice(seed + club * 86028121);
 		const squad = [];
 		for (const role of roles) {
-			const count = startersFor(role) * 2;
+			const count = places[role];
 			for (let i = 0; i < count; i++) {
 				const age = 16 + Math.floor((i + roll()) / count * (tuning.retireAt - 15));
 				squad.push(recruit(club, role, age, squad.map((c) => c.name), Math.floor(roll() * 2 ** 31)));
@@ -1804,7 +1843,7 @@
 		striker: 6
 	};
 	/** A week for a club's computer players. `started` are the ones picked, and `goals` are the ones no real player scored. */
-	function playSquad(squad, started, goals, roll) {
+	function playSquad(squad, started, goals, formation, roll) {
 		const bench = squad.filter((c) => !started.has(c) && c.out === 0 && c.role !== "goalkeeper");
 		const subs = /* @__PURE__ */ new Set();
 		while (subs.size < Math.min(tuning.computerSubs, bench.length)) subs.add(bench[Math.floor(roll() * bench.length)]);
@@ -1826,7 +1865,7 @@
 			const weeks = tuning.rivalOutFewestWeeks + Math.floor(roll() * (tuning.rivalOutMostWeeks - tuning.rivalOutFewestWeeks + 1));
 			const swing = roll() + roll() - 1;
 			let out = Math.max(0, c.out - 1);
-			if (c.out === 0 && hurt && fit.get(c.role) > startersFor(c.role)) {
+			if (c.out === 0 && hurt && fit.get(c.role) > startersFor(c.role, formation)) {
 				fit.set(c.role, fit.get(c.role) - 1);
 				out = weeks;
 			}
@@ -1877,7 +1916,7 @@
 		totals: void 0
 	}));
 	/** Computer clubs trade. A club whose team has slipped below its usual level buys from a weaker one, and a squad player goes the other way. */
-	function trade(squads, seed) {
+	function trade(squads, formationOf, seed) {
 		const roll = dice(seed);
 		const next = squads.map((s) => [...s]);
 		const moves = [];
@@ -1886,7 +1925,7 @@
 		for (const club of buyers) for (const role of roles) {
 			const wish = roll();
 			const mine = next[club].filter((c) => c.role === role).sort((a, b) => b.ability - a.ability);
-			const first = mine.slice(0, startersFor(role));
+			const first = mine.slice(0, startersFor(role, formationOf(club)));
 			const spare = mine.find((c) => !first.includes(c) && c.age > 20 && !moved.has(c));
 			const usual = usualPeak(club);
 			if (!spare || wish > tuning.tradeChance) continue;
@@ -2335,18 +2374,25 @@
 	// src/sim/world.ts
 	function newWorld(seed) {
 		const tables = firstTables(seed);
+		const setups = tables.flat().map((_, club) => newSetup(club, seed));
 		return {
 			seed,
 			season: 1,
 			week: 1,
 			tables,
-			squads: tables.flat().map((_, club) => newSquad(club, seed)),
+			setups,
+			squads: setups.map((setup, club) => newSquad(club, seed, setup)),
 			moves: [],
 			members: [],
 			lineups: [],
 			news: {}
 		};
 	}
+	var setupOf = (world, club) => {
+		var _world$setups$club, _world$setups;
+		return (_world$setups$club = (_world$setups = world.setups) === null || _world$setups === void 0 ? void 0 : _world$setups[club]) !== null && _world$setups$club !== void 0 ? _world$setups$club : usualSetup;
+	};
+	var startersAt = (world, club, role) => startersFor(role, setupOf(world, club).formation);
 	/** Players whose careers are still going. */
 	var active = (world) => world.members.flatMap((member, id) => careerOver(member.career) ? [] : [_objectSpread2({ id }, member)]);
 	var keyOf = (club, position) => `${club} ${position}`;
@@ -2359,11 +2405,11 @@
 		}
 		return count;
 	}
-	var hasRoom = (count, club, position) => {
+	var hasRoom = (world, count, club, position) => {
 		var _count$get2;
-		return ((_count$get2 = count.get(keyOf(club, position))) !== null && _count$get2 !== void 0 ? _count$get2 : 0) < tuning.places[position] * 2;
+		return ((_count$get2 = count.get(keyOf(club, position))) !== null && _count$get2 !== void 0 ? _count$get2 : 0) < setupOf(world, club).places[position];
 	};
-	var isFull = (world, club, position) => !hasRoom(headcount(world), club, position);
+	var isFull = (world, club, position) => !hasRoom(world, headcount(world), club, position);
 	/** Keeps a squad the right size: computer players make way for real ones, weakest first, and the academy brings through a 16-year-old for every gap real players don't fill. */
 	function fillSquad(world, club) {
 		let squad = world.squads[club];
@@ -2371,7 +2417,7 @@
 		const here = active(world).filter(({ career }) => career.club === club);
 		for (const role of roles) {
 			const computers = squad.filter((c) => c.role === role).sort((a, b) => b.ability - a.ability);
-			const want = Math.max(0, startersFor(role) * 2 - here.filter(({ career }) => career.position === role).length);
+			const want = Math.max(0, setupOf(world, club).places[role] - here.filter(({ career }) => career.position === role).length);
 			const gone = new Set(computers.slice(want));
 			for (const { name } of gone) moves.push({
 				name,
@@ -2434,12 +2480,12 @@
 		return all;
 	}
 	/** The player you have to beat to start: the last of the others who would make the team. */
-	function toBeat(options, position, id) {
+	function toBeat(options, start, id) {
 		const others = options.filter((o) => {
 			var _o$rival$person;
 			return ((_o$rival$person = o.rival.person) === null || _o$rival$person === void 0 ? void 0 : _o$rival$person.id) !== id;
 		});
-		return others[Math.min(others.length, startersFor(position)) - 1];
+		return others[Math.min(others.length, start) - 1];
 	}
 	var against = (career, { rival, out }) => _objectSpread2(_objectSpread2({}, career), {}, {
 		rival,
@@ -2448,23 +2494,25 @@
 	/** Shows everyone who they have to beat. */
 	function seeRivals(world) {
 		const all = rank(world);
-		return _objectSpread2(_objectSpread2({}, world), {}, { members: world.members.map((m, id) => careerOver(m.career) ? m : _objectSpread2(_objectSpread2({}, m), {}, { career: against(m.career, toBeat(all.get(keyOf(m.career.club, m.career.position)), m.career.position, id)) })) });
+		return _objectSpread2(_objectSpread2({}, world), {}, { members: world.members.map((m, id) => careerOver(m.career) ? m : _objectSpread2(_objectSpread2({}, m), {}, { career: against(m.career, toBeat(all.get(keyOf(m.career.club, m.career.position)), startersAt(world, m.career.club, m.career.position), id)) })) });
 	}
 	/** Where a player would stand at a club, if they were there now. */
-	function chanceAt(all, career, club, id) {
+	function chanceAt(world, all, career, club, id) {
 		const here = all.get(keyOf(club, career.position));
 		const others = here.filter((o) => {
 			var _o$rival$person2;
 			return ((_o$rival$person2 = o.rival.person) === null || _o$rival$person2 === void 0 ? void 0 : _o$rival$person2.id) !== id;
 		});
 		const you = asRival(id, club === career.club ? career : _objectSpread2(_objectSpread2({}, career), {}, { trust: tuning.moveTrust }), false);
-		const start = startersFor(career.position);
-		const of = Math.min(others.length + 1, start * 2);
+		const { formation, places } = setupOf(world, club);
+		const start = startersFor(career.position, formation);
+		const of = Math.min(others.length + 1, places[career.position]);
 		return {
 			rank: Math.min(of, 1 + others.filter((o) => o.out === 0 && o.score > standing(you)).length),
 			of,
 			start,
-			rival: toBeat(here, career.position, id).rival
+			formation,
+			rival: toBeat(here, start, id).rival
 		};
 	}
 	/** Everyone asks about the same world between changes, so it is only ranked once. */
@@ -2475,7 +2523,7 @@
 		ranks.set(world, all);
 		return all;
 	}
-	var yourChance = (world, id) => chanceAt(rankNow(world), world.members[id].career, world.members[id].career.club, id);
+	var yourChance = (world, id) => chanceAt(world, rankNow(world), world.members[id].career, world.members[id].career.club, id);
 	/** Every career shares the world's tables. */
 	var setTables = (world, tables) => _objectSpread2(_objectSpread2({}, world), {}, {
 		tables,
@@ -2486,10 +2534,15 @@
 	/** Adds divisions until someone in any position could still join a small club. */
 	function makeRoom(world) {
 		const count = headcount(world);
-		while (positions.some((position) => !clubsFor(world, "small").some((club) => hasRoom(count, club, position)))) {
+		while (positions.some((position) => !clubsFor(world, "small").some((club) => hasRoom(world, count, club, position)))) {
 			const rows = newDivision(world.tables, world.week, world.seed + world.tables.length * 0xec51ed);
 			if (!rows) return world;
-			world = setTables(_objectSpread2(_objectSpread2({}, world), {}, { squads: [...world.squads, ...rows.map((_, i) => newSquad(world.squads.length + i, world.seed))] }), [...world.tables, rows]);
+			const added = rows.map((_, i) => world.squads.length + i);
+			const setups = world.setups && [...world.setups, ...added.map((club) => newSetup(club, world.seed))];
+			world = setTables(_objectSpread2(_objectSpread2({}, world), {}, {
+				setups,
+				squads: [...world.squads, ...added.map((club) => newSquad(club, world.seed, setups === null || setups === void 0 ? void 0 : setups[club]))]
+			}), [...world.tables, rows]);
 		}
 		return world;
 	}
@@ -2503,7 +2556,7 @@
 		for (const { career } of active(world)) real.set(career.club, ((_real$get = real.get(career.club)) !== null && _real$get !== void 0 ? _real$get : 0) + 1);
 		return academies.flatMap((academy) => {
 			const luck = roll();
-			const open = clubsFor(world, academy).filter((club) => hasRoom(room, club, position)).sort((a, b) => a - b);
+			const open = clubsFor(world, academy).filter((club) => hasRoom(world, room, club, position)).sort((a, b) => a - b);
 			const has = (club) => {
 				var _real$get2;
 				return (_real$get2 = real.get(club)) !== null && _real$get2 !== void 0 ? _real$get2 : 0;
@@ -2523,13 +2576,13 @@
 				academy,
 				club,
 				teammates: has(club),
-				chance: chanceAt(all, fresh, club, -1)
+				chance: chanceAt(world, all, fresh, club, -1)
 			}];
 		});
 	}
 	/** A new player signs for a club, at any point in the season. Their number is the last one in the list. */
 	function join(world, seed, you, pretend = false) {
-		if (!hasRoom(headcount(world), you.club, you.position)) throw new Error(`No room at ${clubs[you.club].name}`);
+		if (!hasRoom(world, headcount(world), you.club, you.position)) throw new Error(`No room at ${clubs[you.club].name}`);
 		const career = _objectSpread2(_objectSpread2({}, newCareer(seed, you)), {}, {
 			week: world.week,
 			tables: world.tables,
@@ -2572,10 +2625,10 @@
 		const roll = dice(career.seed + career.season * 0xec4ba7 + Number((_career$summer = career.summer) !== null && _career$summer !== void 0 ? _career$summer : false));
 		const mine = clubs[career.club].strength;
 		const been = career.history.slice(-2).flatMap((h) => h.clubs);
-		const open = world.tables.flat().map((r) => r.club).sort((a, b) => a - b).filter((club) => club !== career.club && !been.includes(club) && hasRoom(room, club, career.position)).map((club) => ({
+		const open = world.tables.flat().map((r) => r.club).sort((a, b) => a - b).filter((club) => club !== career.club && !been.includes(club) && hasRoom(world, room, club, career.position)).map((club) => ({
 			club,
 			strength: clubs[club].strength,
-			chance: chanceAt(all, career, club, id)
+			chance: chanceAt(world, all, career, club, id)
 		}));
 		/** One of the strongest few that fit. */
 		const pick = (fits) => {
@@ -2590,11 +2643,11 @@
 				club: from.club,
 				why,
 				rival: from.chance.rival,
-				rank: from.chance.rank
+				chance: from.chance
 			});
 		};
 		const wouldStart = open.filter(({ chance }) => chance.rank <= chance.start);
-		if (age(career) <= tuning.loanUntilAge && yourChance(world, id).rank > startersFor(career.position)) add("loan", pick(wouldStart.filter((o) => o.strength < mine)), `They need a ${career.position} ${career.summer ? "for the season" : "until the summer"}.`);
+		if (age(career) <= tuning.loanUntilAge && yourChance(world, id).rank > startersAt(world, career.club, career.position)) add("loan", pick(wouldStart.filter((o) => o.strength < mine)), `They need a ${career.position} ${career.summer ? "for the season" : "until the summer"}.`);
 		const { ratings, matches } = career.history[career.history.length - (career.summer ? 2 : 1)];
 		const average = matches > 0 ? ratings / matches : 0;
 		if (career.scouted > 0 || average >= tuning.wantedRating) add("transfer", pick(open.filter((o) => o.strength > mine && o.strength <= mine + tuning.transferStep + career.scouted && o.chance.rank <= o.chance.start + 1)), career.scouted > 0 ? "Their scout liked what he saw." : `They noticed your average rating of ${average.toFixed(1)} ${career.summer ? "last" : "this"} season.`);
@@ -2608,7 +2661,7 @@
 		const before = world.members[id].career;
 		const next = setCareer(world, id, decide(before, offer));
 		if (!offer) return next;
-		if (!hasRoom(headcount(world), offer.club, before.position)) throw new Error(`No room at ${clubs[offer.club].name}`);
+		if (!hasRoom(world, headcount(world), offer.club, before.position)) throw new Error(`No room at ${clubs[offer.club].name}`);
 		const moves = [...world.moves, {
 			id,
 			name: before.name,
@@ -2648,13 +2701,13 @@
 		const people = /* @__PURE__ */ new Set();
 		world.squads.forEach((_, club) => roles.forEach((role) => {
 			var _all$get;
-			for (const { computer, rival } of ((_all$get = all.get(keyOf(club, role))) !== null && _all$get !== void 0 ? _all$get : []).slice(0, startersFor(role))) if (computer) started.add(computer);
+			for (const { computer, rival } of ((_all$get = all.get(keyOf(club, role))) !== null && _all$get !== void 0 ? _all$get : []).slice(0, startersAt(world, club, role))) if (computer) started.add(computer);
 			else people.add(rival.person.id);
 		}));
 		const teams = /* @__PURE__ */ new Map();
 		for (const { id, career: c } of active(world)) {
 			var _teams$get;
-			const career = against(c, toBeat(all.get(keyOf(c.club, c.position)), c.position, id));
+			const career = against(c, toBeat(all.get(keyOf(c.club, c.position)), startersAt(world, c.club, c.position), id));
 			teams.set(c.club, [...(_teams$get = teams.get(c.club)) !== null && _teams$get !== void 0 ? _teams$get : [], {
 				id,
 				career,
@@ -2703,7 +2756,7 @@
 			const next = afterMatch(career, ready, explainPick(career, people.has(id)), matches.get(id), tables, dice(weekSeed(career) + 2));
 			members[id] = _objectSpread2(_objectSpread2({}, members[id]), {}, { career: next });
 		}
-		const squads = world.squads.map((squad, club) => playSquad(squad, started, others.get(club), dice(weekly + 2 + club * 32452843)));
+		const squads = world.squads.map((squad, club) => playSquad(squad, started, others.get(club), setupOf(world, club).formation, dice(weekly + 2 + club * 32452843)));
 		const played = (club) => {
 			var _teams$get4;
 			return [...squads[club].flatMap((c, i) => {
@@ -2762,7 +2815,7 @@
 		return tellMoves(before, withAdvice(seeRivals(next)));
 	}
 	function computersMove(world) {
-		const { squads, moves } = trade(world.squads, world.seed + world.season * 49979687 + world.week);
+		const { squads, moves } = trade(world.squads, (club) => setupOf(world, club).formation, world.seed + world.season * 49979687 + world.week);
 		return _objectSpread2(_objectSpread2({}, world), {}, {
 			squads,
 			moves: [...world.moves, ...moves]
@@ -2776,6 +2829,7 @@
 	}) });
 	/** Promotion and relegation, everyone gets a year older, loans end, academies fill the gaps, and clubs trade before real players choose. */
 	function newSeason(ended, playing) {
+		var _ended$setups;
 		const season = ended.season + 1;
 		const tables = nextTables(ended.tables, ended.seed + season * 104729);
 		const retired = (name, from, id) => ({
@@ -2802,6 +2856,7 @@
 					back: true
 				}] : [];
 			}), ...ended.squads.flatMap((squad, club) => squad.filter((c) => c.age >= tuning.retireAt).map((c) => retired(c.name, club)))],
+			setups: (_ended$setups = ended.setups) !== null && _ended$setups !== void 0 ? _ended$setups : ended.squads.map((_, club) => newSetup(club, ended.seed)),
 			squads: ended.squads.map(ageSquad),
 			members: ended.members.map((m) => _objectSpread2(_objectSpread2({}, m), {}, { career: careerOver(m.career) ? _objectSpread2(_objectSpread2({}, m.career), {}, { tables }) : _objectSpread2(_objectSpread2({}, nextSeason(m.career, tables)), {}, {
 				lastReport: m.career.lastReport,
@@ -3148,6 +3203,7 @@
 				},
 				squad: club === void 0 ? null : {
 					club,
+					formation: setupOf(world, club).formation,
 					rows: squadOf(world, club),
 					moves: world.moves.filter((m) => m.from === club || m.to === club),
 					news: (_world$news$club = world.news[club]) !== null && _world$news$club !== void 0 ? _world$news$club : []
