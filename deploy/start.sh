@@ -4,6 +4,9 @@
 #   ./start.sh update   after a deploy: restart only the servers whose binary or
 #                       arguments differ from what is running, start missing
 #                       ones, stop those no longer in games.list
+# Games run bin/<name>, or with Node (22.13+) node/<name>/<hash>/...: the hash is of
+# the server's files, so its arguments differ exactly when its code does. Node is
+# found in PATH or ~/.nvm; set NODE=/path/to/node to choose.
 # Data (sqlite databases, identity key) goes in ./data, logs in ./logs.
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -55,6 +58,19 @@ stop_one() {
   fi
 }
 
+find_node() {
+  local n="${NODE:-$(command -v node || ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -V | tail -n 1)}"
+  [ -n "$n" ] && "$n" -e 'const [a,b]=process.versions.node.split(".");process.exit(a>22||(a==22&&b>=13)?0:1)' 2>/dev/null && readlink -f "$n"
+}
+
+start_game() { # name, port
+  local name="$1" args=(-addr "127.0.0.1:$2" -db "data/$1.db" -identity http://127.0.0.1:8100) main node
+  main="$(ls -1 "$ROOT/node/$name"/*/"games/$name/server/main.js" 2>/dev/null | head -n 1)"
+  if [ -z "$main" ]; then start_one "$name" "$ROOT/bin/$name" "${args[@]}"; return; fi
+  if ! node="$(find_node)"; then echo "FAILED: $name needs Node 22.13 or newer (https://nodejs.org), or set NODE=/path/to/node"; return 1; fi
+  start_one "$name" "$node" --disable-warning=ExperimentalWarning "$main" "${args[@]}"
+}
+
 games() { [ -f games.list ] && cat games.list; }
 
 UPDATE=""
@@ -63,7 +79,7 @@ start_all() { # fails if any server failed to start
   start_one identity "$ROOT/bin/identity" -addr 127.0.0.1:8100 -db data/identity.db -key data/identity.key || rc=1
   while read -r name port; do
     [ -n "$name" ] || continue
-    start_one "$name" "$ROOT/bin/$name" -addr "127.0.0.1:$port" -db "data/$name.db" -identity http://127.0.0.1:8100 || rc=1
+    start_game "$name" "$port" || rc=1
   done < <(games)
   return $rc
 }

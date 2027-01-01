@@ -4,6 +4,7 @@ A small foundation for browser games that need graphics and multiplayer without 
 
 - **Client library** (`client/src`, plain ES modules + JSDoc, no build step): raw WebGL 2D batcher and instanced 3D renderer (with a `MeshBuilder` for low-poly geometry, perspective or orthographic cameras, ray picking and screen projection, and shadow mapping for the sun, camera-facing pixel-art sprite billboards that cast shadows, a low-poly rig (`Model`, `Humanoid`, `PartBatch`: primitive parts on animated bones, drawn instanced), and a Delaunay triangulation with a triangle `NavMesh` for A* paths smoothed by a funnel), runtime font atlas, a pixel-art toolkit (`PixelView` low-res canvas, built-in bitmap font, chunky `pixelTheme`), immediate-mode WebGL UI (menus, text fields, keyboard/gamepad navigation), input bindings (with `input.capture` to keep browser shortcuts such as Ctrl+1–9 away from the game, and fullscreen with a keyboard lock and an optional pointer lock that draws the cursor in-game, so the browser's exit-fullscreen button never pops up), a generic multiplayer **card table** (`client/src/cards` + `server/cards`: procedural playing cards, piles with per-player visibility, drag and drop with prediction, everyone's cursor and carried card synced in real time, bots), WebAudio (with `ChipMusic`, a small chiptune sequencer for songs written as text patterns, cross-fading between them), and networking: **RPC**, **relay**, **state sync** (snapshot interpolation, plus client-side prediction with `InputPredictor`), **rollback** (server-clocked, deterministic, with input delay and spectators) and **lockstep** (`LockstepSession`: the server only relays timestamped commands; observers who join mid-match fast-forward through the command log; a dropped player's slot is held while the match pauses, and they rejoin by fast-forwarding).
 - **Go game-server library** (`server/game`): actor-model match rooms over WebSockets with the same modes, a reusable `Lobby` (host, ready-up, countdowns, results; a lone player starts by readying up) with live public room lists (`RoomList`, shown on every game's menu), per-player input queues for predicted games, a lockstep command relay with desync detection, Glicko-2 ratings and leaderboards (`server/rating`), and per-game SQLite storage (`server/store`, pure Go).
+- **Node game-server library** (`server-js`): the same features for servers written in JavaScript: rooms, all networking modes, `Lobby`, card tables, ratings and storage, speaking the same protocol to the same client library. One test suite runs against both libraries. A Node server can import its game's client-side sim directly instead of keeping a second copy in Go.
 - **Identity server** (`identity`, `cmd/identity`): a long-lived guest cookie gives every visitor an id and a name; players can optionally claim the account with a username and password. Game servers trust short-lived Ed25519 JWTs.
 - **Eight games** that exercise the library. The first three keep their simulation in both Go (authoritative) and JS (client), kept identical by cross-language test vectors; the lockstep games (Ironvale, Thornwood, Wildbound, Muster) have a JS-only sim, because their servers never run it:
   - **Blockfall** (`games/blockfall`): 1–8 player falling-block versus with garbage, solo mode, spectating and ratings. Touch controls (buttons and swipes) on phones. Rollback.
@@ -19,7 +20,7 @@ Design decisions and the wire protocol are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run locally
 
-Needs Go 1.23+.
+Needs Go 1.23+, and Node 22.13+ for games with a Node server (none of the included ones; run `npm ci` in `server-js/` once).
 
 ```bash
 go run ./cmd/dev
@@ -37,6 +38,12 @@ go test ./...
 cd client && npm install && npm test && npm run typecheck
 ```
 
+```bash
+cd server-js && npm install && npm test && npm run typecheck
+```
+
+The last one also builds and tests the Go library through `server/conformance`, and checks that both libraries send the same messages.
+
 `go test ./games/<name>/sim -update` regenerates the vectors that the JS sim tests replay (Blockfall, Brawlbit and Kartwheel).
 
 ## Deploy (one VM)
@@ -48,6 +55,8 @@ deploy/deploy.sh user@your-vm
 `deploy.sh` runs `deploy/build.sh`. That builds static Linux binaries into `dist/`, assembles the static site, and generates `games.json` and the nginx locations from each `games/*/manifest.json`. It then streams the result to `/srv/slop` over a single SSH connection (one password prompt; only `tar` is needed on the VM) and runs `start.sh update` on the VM. `data/` and `logs/` survive redeploys.
 
 Only servers whose binary or port changed are restarted; the rest keep running with their matches. A change to one game's client files restarts nothing, one to its server code restarts that game, and one to shared code (`server/`, `go.mod`, a newer Go) restarts every server that uses it. To restart everything, run `/srv/slop/start.sh restart` on the VM.
+
+A game with a Node server needs Node 22.13 or newer on the VM (in `PATH` or `~/.nvm`, or set `NODE=/path/to/node`). The build copies only the files that server imports, so the same rule holds: it restarts when one of those changed, which includes a sim it shares with the client.
 
 ### Deploy from GitHub Actions
 
@@ -100,6 +109,8 @@ Pages use relative paths (`../lib/slop/index.js`), and the library finds the ide
    - **lockstep** for games with many units and a deterministic client sim (RTS): the server relays commands only;
    - **a card table** (`server/cards`): write a `cards.Rules` (setup, what may be taken and dropped where, what wins) and use `cards.NewRoom`; the client draws and drives it with `CardTable`;
    - **relay** or plain room messages for everything else.
+
+   Or write the server in JavaScript: create `games/<name>/server/main.js` using `server-js` (no `cmd/` entry and nothing to register). [`server-js/examples/jackyd.js`](server-js/examples/jackyd.js) is Jacky-D's server written that way, and "Node servers" in [docs/DESIGN.md](docs/DESIGN.md) has a template and the differences from Go.
 3. On the client, use `createApp` for the canvas, loop, input and UI, `identity()` to get a token, and `GameClient` to connect to `/games/<name>/ws`.
 
 The eight games show these combinations: Blockfall and Brawlbit use rollback, Kartwheel uses prediction, Ironvale, Thornwood, Wildbound and Muster use lockstep, and Jacky-D uses the card table (plain room messages). All eight use `Lobby`; Blockfall, Brawlbit, Kartwheel, Ironvale and Thornwood use `server/rating`.
@@ -109,6 +120,7 @@ The eight games show these combinations: Blockfall and Brawlbit use rollback, Ka
 ```
 client/src/       JS library (core, gfx, ui, input, audio, net, cards)
 server/           Go library: game (rooms, sessions, modes), cards (card table), store, auth, wire
+server-js/        the same library for Node
 identity/         identity service
 games/<name>/     manifest, client files, server logic
 cmd/              binaries: identity, one per game, dev (all-in-one), genconf

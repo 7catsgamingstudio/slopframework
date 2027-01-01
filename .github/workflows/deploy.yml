@@ -47,6 +47,10 @@ jobs:
         working-directory: client
         run: npm ci && npm test && npm run typecheck
 
+      - name: Node server tests (and that it matches the Go one)
+        working-directory: server-js
+        run: npm ci && npm test && npm run typecheck
+
       - name: SSH setup
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}

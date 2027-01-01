@@ -7,6 +7,8 @@ with AI assistance ("vibe coded"). It provides:
   immediate-mode in-canvas UI, input, audio, identity and multiplayer networking.
 * **`server/`** — a Go library for writing a game server that mirrors the client
   library's networking patterns, with SQLite persistence.
+* **`server-js/`** — the same library for Node, for games whose server is
+  written in JavaScript.
 * **`identity/`** — one identity server shared by every game.
 * **`games/`** — games built on the framework. The default game is **Blockfall**,
   a multiplayer falling-block versus game.
@@ -16,14 +18,14 @@ with AI assistance ("vibe coded"). It provides:
 
 | Topic | Decision |
 |---|---|
-| Server game logic | Two supported styles: **(a) authoritative** – the server owns the decisions and simulation (written in Go), and the client is "dumb" and only presents; **(d) relay** – the server only forwards and persists data. A game may write a mechanic in both languages only where it needs prediction or rollback, and must then be covered by cross-language test vectors. No WASM, no JS on the server. |
+| Server game logic | Two supported styles: **(a) authoritative** – the server owns the decisions and simulation (written in Go or, with `server-js`, in JavaScript), and the client is "dumb" and only presents; **(d) relay** – the server only forwards and persists data. A game with a Go server may write a mechanic in both languages only where it needs prediction or rollback, and must then be covered by cross-language test vectors; a Node server imports the client's sim instead. No WASM. |
 | Network modes | **RPC**, **state sync** (snapshots + interpolation), **rollback** (server-clocked input sync with client prediction), **relay**. A room can mix them. |
 | Transport | WebSocket now, behind a transport interface. WebRTC DataChannels (client ↔ server, via pion) in phase 2. No P2P. |
 | Wire format | JSON text frames for control/RPC/low-rate messages; binary frames for high-rate data (inputs, frames, snapshots). Shared `BinaryWriter/Reader` in JS and Go. |
 | Identity | Long-lived HttpOnly device cookie = guest account. Optional claim with username + password. Password hashed on the client (PBKDF2-SHA256, WebCrypto) and again on the server (argon2id). The identity server issues short-lived Ed25519 JWTs (`aud` = game). Game servers verify offline. |
 | Identity data | The identity server owns player id + display name only. All game data lives in each game's own SQLite database. |
 | Trust | All games are trusted and share one origin. |
-| Rooms | Match-based, in memory, one goroutine per room (actor model). |
+| Rooms | Match-based, in memory, one goroutine per room (actor model); in Node, all on the event loop. |
 | Directory | Static `games.json`, built from each game's `manifest.json` by the deploy script. Each game server exposes `/status` for live counts. |
 | URL layout | One domain, everything under `/games/` so it can share a site: `/games/` directory, `/games/lib/slop/` client library, `/games/id/` identity, `/games/<name>/` static game, `/games/<name>/ws` + `/status` game server. Deployed as an nginx snippet included in an existing server block. Client code uses relative paths (`siteURL()`). |
 | Deployment | One VM. `deploy/build.sh` produces `dist/`; scp/rsync it over; `deploy/start.sh` runs the binaries, and on a deploy restarts only the servers whose program changed. nginx serves static files and proxies the rest. |
@@ -34,6 +36,7 @@ with AI assistance ("vibe coded"). It provides:
 | Language | Plain ES modules with JSDoc types, checked by `tsc --checkJs` (`npm run typecheck`). No build step; the source files are the shipped files. |
 | Inputs | Keyboard, mouse/pointer, gamepad and on-screen touch controls (`TouchControls`). |
 | Audio | Small WebAudio wrapper: buffers, procedural tones, volume groups; `ChipMusic` plays chiptune songs written as text patterns (pulse, triangle and noise voices through a soft low-pass), scheduled ahead of the audio clock, with cross-fades. |
+| Node servers | 22.13+ (for `node:sqlite`). One dependency: `ws`. Identity stays in Go. See "Node servers". |
 | Go | 1.23+. Dependencies: `coder/websocket`, `modernc.org/sqlite`, `golang.org/x/crypto`. |
 | Licence | MIT. JS library and Go module are versioned together. |
 
@@ -56,12 +59,17 @@ server/            Go game-server library
   game/            server, sessions, rooms, RPC, rollback, state sync, input queues, lobby, relay
   rating/          Glicko-2 ratings and leaderboards
   cards/           generic card table: piles, visibility, rules, bots, table rooms
+  conformance/     test server that server-js's tests compare with their Node one
+server-js/         Node game-server library (same features, see "Node servers")
+  src/             server, session, room, rollback, lockstep, predict, lobby, cards, rating, store, auth
+  examples/        Jacky-D's server in JavaScript
+  test/            conformance tests (Go and Node) and unit tests
 identity/          identity service (package) — cmd/identity is the binary
 games/<name>/      blockfall, brawlbit, kartwheel, ironvale, thornwood, wildbound, jackyd, muster
   manifest.json
   client/          static game files
   sim/             Go simulation (authoritative) + test vectors
-  server/          Go game server (package + main in cmd)
+  server/          Go game server (package + main in cmd), or main.js for a Node one
 cmd/
   identity/        identity server binary
   <game>/          one server binary per game
@@ -255,6 +263,67 @@ after it is sent, for both players at once.
 ### Relay
 `room.EnableRelay()` forwards client binary `RELAY` payloads to the other members,
 tagged with the sender's slot. For games that need no server logic.
+
+## Node servers (`server-js`)
+
+`server-js` is the Go library ported to Node: same wire protocol, modes,
+`Lobby`, card tables, ratings, and database schema (either can open the other's
+file). `client/src/net` cannot tell them apart. Everything above applies, with
+JS names (`room.startRollback`, `onFrame`) and these differences:
+
+| | Go | Node |
+|---|---|---|
+| Concurrency | a goroutine per room | every room shares the event loop: no locks, but a slow callback delays all rooms. Keep `onTick`/`onFrame` under about a millisecond, and heavy work out of the process |
+| Handler interface | `OnJoin` required, the rest optional interfaces | plain object or class, every method optional |
+| Refusing | return an error | `throw new Error('room is for friends')`; the message goes to the client |
+| Bugs | recovered, logged, "internal error" | the same for `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError` and thrown non-errors |
+| RPCs | answered in order per connection | may be async; later messages don't wait for them. After an `await`, check that the player is still there |
+| `onJoin` | | must answer at once (not async) |
+| Durations | `time.Duration` | milliseconds |
+| Storage | `database/sql` | synchronous `node:sqlite` through `db.prepare(sql)`; `db.tx(fn)` takes a synchronous `fn` |
+
+A whole server, `games/<name>/server/main.js`:
+
+```js
+import { GameServer, Lobby, runServer, setupRatings } from '../../../server-js/src/index.js';
+import * as sim from '../client/sim.js'; // the client's own simulation
+
+class Match extends Lobby {
+  constructor() { super({ minPlayers: 2, autoCountdown: 8000 }); }
+  init(room) { super.init(room); room.setTickRate(60); }
+  onStart(room) {
+    const seed = Math.floor(Math.random() * 2 ** 32);
+    this.state = sim.init({ seed });
+    room.startRollback({ params: { seed }, hashEvery: 60, hash: () => sim.hash(this.state) });
+  }
+  onFrame(room, frame, inputs) {
+    sim.step(this.state, inputs, frame);
+    if (this.state.over) { room.stopRollback({ winner: this.state.winner }); this.finish(room); }
+  }
+}
+
+runServer({
+  name: 'mygame', port: 8210,
+  create(config) {
+    setupRatings(config.db);
+    const srv = new GameServer(config);
+    srv.defineRoom('match', 2, () => new Match());
+    srv.handleRPC('motd', ({ session }) => `hello ${session.name}`);
+    return srv;
+  },
+});
+```
+
+* **Running**: `cmd/dev` finds every `games/*/server/main.js`, starts it on a free
+  port and proxies to it; changes need a restart of the dev server, as with Go.
+* **Deploying**: `deploy/bundle-node.mjs` copies the server's import graph (and the
+  npm packages in it) to `dist/node/<name>/<content hash>/`. The hash is in the
+  process's arguments, which is how `start.sh update` knows whether it changed.
+  Files read with `fs` at run time are not seen; import them instead.
+* **Keeping parity**: `server-js/test/conformance.test.js` drives
+  `server/conformance` (Go) and `test/conformance-server.js` (Node) with the
+  browser's `GameClient` through the same checks, then compares the shape of what
+  each sent. A change to one library belongs in the other, with a check there.
 
 ## Blockfall
 
