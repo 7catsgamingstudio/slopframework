@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Prospect</title>
-    <script type="module" crossorigin src="./assets/index-Cad-7ri7.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-B4URKvHb.css">
+    <script type="module" crossorigin src="./assets/index-ChoxlzvR.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-C2MTj6Jo.css">
   </head>
   <body>
     <div id="bar" hidden>
@@ -54,6 +54,7 @@
       <h2>The world</h2>
       <p id="world-news"></p>
       <p><strong id="world-kick-off"></strong></p>
+      <p><a href="#/history">Champions, awards and records</a></p>
     </section>
 
     <section id="account" hidden data-in="you">
@@ -209,12 +210,33 @@
       <h2 id="person-name"></h2>
       <p id="person-about"></p>
       <dl id="person-season"></dl>
+      <div id="person-honours">
+        <h3>Awards</h3>
+        <ul id="person-awards"></ul>
+      </div>
       <div id="person-past">
         <h3>Career</h3>
         <div class="scroll"><table id="person-table"></table></div>
         <p id="person-best"></p>
       </div>
       <p><small id="person-help"></small></p>
+    </section>
+
+    <section id="history" hidden data-in="history">
+      <p><a href="#/world">Back to the world</a></p>
+      <h2>History</h2>
+      <p id="history-none">The first champions and awards appear here when the season ends.</p>
+      <div id="history-season">
+        <p><label for="history-pick"><strong>Look at</strong></label> <select id="history-pick"></select></p>
+        <div id="history-divisions"></div>
+        <h3>Records</h3>
+        <table id="history-records"></table>
+        <h3>Hall of Fame</h3>
+        <table id="history-fame"></table>
+        <p><small>The best real players who have retired, by how many awards, Team of the Season places and Division 1 titles they won.</small></p>
+        <h3>Champions</h3>
+        <div class="scroll"><table id="history-champions"></table></div>
+      </div>
     </section>
 
     <section id="best" hidden data-in="world">

@@ -377,6 +377,8 @@
 				themBenched: 1.22
 			}
 		},
+		youngUntil: 21,
+		mainScorer: 1.8,
 		leagueGoals: 1.3,
 		goalsFromPlayers: .92,
 		goalsFromAttack: .75,
@@ -1617,7 +1619,7 @@
 		news: []
 	};
 	/** Adds the week between two versions of the same career. `number` is the match's place in the world's history, and `atClub` is the big news there. */
-	function addWeek(missed = none, before, after, number, atClub = []) {
+	function addWeek(missed = none, before, after, number, atClub = [], won = []) {
 		const { week, match } = after.lastReport;
 		const { home, opponent, goalsFor, goalsAgainst, rating, started } = match;
 		const news = [];
@@ -1633,6 +1635,7 @@
 			const at = before.club;
 			say("season", `the season ended, and ${clubs[at].name} finished ${ordinal(ended.place)} in Division ${ended.division + 1}.${after.club === at ? "" : ` Your loan is over, so you're back at ${clubs[after.club].name}.`}`);
 		}
+		for (const award of won) say("award", `you won ${award}!`);
 		if (careerOver(after)) say("over", "you played your last match and retired.");
 		return {
 			upTo: number,
@@ -1654,284 +1657,6 @@
 			}].slice(-keep.recent),
 			news: [...missed.news, ...news].slice(-keep.news)
 		};
-	}
-	// src/sim/news.ts
-	var hatTrick = 3;
-	var named = ({ id, name }) => id === null || id === void 0 ? name : `${name} (real)`;
-	function add(all, club, { season, week }, text, big = false, about = null) {
-		var _all$club;
-		all[club] = [...(_all$club = all[club]) !== null && _all$club !== void 0 ? _all$club : [], {
-			season,
-			week,
-			text,
-			big,
-			about
-		}].slice(-15);
-	}
-	/** Every club's result, with who scored. */
-	function matchNews(news, lineups) {
-		const all = _objectSpread2({}, news);
-		for (const match of lineups) for (const side of [0, 1]) {
-			const [club, other] = side === 0 ? [match.home, match.away] : [match.away, match.home];
-			const [ours, theirs] = side === 0 ? [match.us, match.them] : [match.them, match.us];
-			const scorers = match.sides[side].filter((r) => r.goals > 0);
-			add(all, club, match, `${ours > theirs ? "Won" : ours < theirs ? "Lost" : "Drew"} ${ours}-${theirs} ${side === 0 ? "at home to" : "away at"} ${clubs[other].name}.` + (scorers.length > 0 ? ` Scored: ${scorers.map((r) => named(r) + (r.goals > 1 ? ` ${r.goals}` : "")).join(", ")}.` : ""));
-			for (const r of scorers) if (r.goals >= hatTrick) add(all, club, match, `${named(r)} scored ${r.goals} goals against ${clubs[other].name}!`, true, r.id);
-		}
-		return all;
-	}
-	/** Where every club finished, and who went up or down. `when` is the last week of the season. */
-	function seasonNews(news, ended, next, when) {
-		const all = _objectSpread2({}, news);
-		ended.forEach((rows, division) => standings(rows).forEach(({ club }, i) => {
-			add(all, club, when, `Finished ${ordinal(i + 1)} in Division ${division + 1}.`);
-			const now = myDivision(next, club);
-			if (now !== division) add(all, club, when, `${now < division ? "Promoted" : "Relegated"} to Division ${now + 1}.`, true);
-		}));
-		return all;
-	}
-	/** Everyone who has just come or gone. Real players get a line each, and computer players share one. */
-	function moveNews(news, moves, when) {
-		const all = _objectSpread2({}, news);
-		const groups = /* @__PURE__ */ new Map();
-		const tell = (club, m, what, say) => {
-			var _groups$get;
-			if (m.id !== void 0) return add(all, club, when, say(named(m)), true, m.id);
-			const key = `${club} ${what}`;
-			const group = (_groups$get = groups.get(key)) !== null && _groups$get !== void 0 ? _groups$get : {
-				club,
-				names: [],
-				say
-			};
-			group.names.push(m.name);
-			groups.set(key, group);
-		};
-		for (const m of moves) {
-			if (typeof m.to === "number") {
-				const how = m.back ? "Back from loan" : m.from === "academy" ? "Joined from the academy" : m.loan ? "Joined on loan" : "Signed";
-				tell(m.to, m, how, (names) => `${how}: ${names}${m.id !== void 0 && m.from !== "academy" ? `, from ${clubs[m.from].name}` : ""}.`);
-			}
-			if (typeof m.from === "number") {
-				const how = m.back ? "Loan over" : m.to === "retired" ? "Retired" : m.to === "released" ? "Released" : m.loan ? "Left on loan" : "Sold";
-				tell(m.from, m, how, (names) => `${how}: ${names}${m.id !== void 0 && typeof m.to === "number" ? `, to ${clubs[m.to].name}` : ""}.`);
-			}
-		}
-		for (const { club, names, say } of groups.values()) add(all, club, when, say(names.join(", ")));
-		return all;
-	}
-	/** The match a real player was in last. */
-	var matchOf = (lineups, id) => {
-		var _lineups$find;
-		return (_lineups$find = lineups.find((l) => l.sides.some((side) => side.some((r) => r.id === id)))) !== null && _lineups$find !== void 0 ? _lineups$find : null;
-	};
-	/** The best-rated real players of the week, from the whole world. */
-	var bestReal = (lineups, count = 10) => lineups.flatMap((l) => l.sides.flatMap((side, i) => side.filter((r) => r.id !== null).map((r) => _objectSpread2(_objectSpread2({}, r), {}, { club: i === 0 ? l.home : l.away })))).sort((a, b) => b.rating - a.rating || b.goals - a.goals).slice(0, count);
-	// src/sim/players.ts
-	var _excluded$1 = [
-		"id",
-		"name",
-		"club",
-		"matches"
-	], _excluded2 = ["matches"];
-	var addTotals = (so, { stats: s }) => {
-		var _so$assists, _so$shots, _so$passes, _so$passed, _so$tackles;
-		return s && {
-			assists: ((_so$assists = so === null || so === void 0 ? void 0 : so.assists) !== null && _so$assists !== void 0 ? _so$assists : 0) + s.assists,
-			shots: ((_so$shots = so === null || so === void 0 ? void 0 : so.shots) !== null && _so$shots !== void 0 ? _so$shots : 0) + s.shots,
-			passes: ((_so$passes = so === null || so === void 0 ? void 0 : so.passes) !== null && _so$passes !== void 0 ? _so$passes : 0) + s.passes,
-			passed: ((_so$passed = so === null || so === void 0 ? void 0 : so.passed) !== null && _so$passed !== void 0 ? _so$passed : 0) + s.passed,
-			tackles: ((_so$tackles = so === null || so === void 0 ? void 0 : so.tackles) !== null && _so$tackles !== void 0 ? _so$tackles : 0) + s.tackles
-		};
-	};
-	var line = ({ matches, starts, goals = 0, ratings, totals }) => ({
-		matches,
-		starts,
-		goals,
-		average: matches > 0 ? ratings / matches : null,
-		totals: totals !== null && totals !== void 0 ? totals : null
-	});
-	function realPage(id, career) {
-		var _parent$club;
-		const { name, position, club, history, parent, best } = career;
-		return {
-			id,
-			name,
-			role: position,
-			club,
-			age: age(career),
-			ability: ability(career),
-			retired: careerOver(career),
-			onLoanFrom: (_parent$club = parent === null || parent === void 0 ? void 0 : parent.club) !== null && _parent$club !== void 0 ? _parent$club : null,
-			season: line(history[history.length - 1]),
-			past: history.map((h) => _objectSpread2({
-				season: h.season,
-				clubs: h.clubs,
-				choice: h.choice,
-				finished: h.finished
-			}, line(h))),
-			best: best && {
-				season: best.season,
-				club: best.club,
-				opponent: best.match.opponent,
-				home: best.match.home,
-				goalsFor: best.match.goalsFor,
-				goalsAgainst: best.match.goalsAgainst,
-				rating: best.match.rating
-			}
-		};
-	}
-	var computerPage = (club, c) => ({
-		id: null,
-		name: c.name,
-		role: c.role,
-		club,
-		age: c.age,
-		ability: c.ability,
-		retired: false,
-		onLoanFrom: null,
-		season: line(c),
-		past: [],
-		best: null
-	});
-	var boards = [
-		"goals",
-		"assists",
-		"rating",
-		"tackles"
-	];
-	var shown = 10;
-	/** `playing` is everyone with a place at a club, real or not. */
-	function leadersOf(playing, divisions, when) {
-		const places = {};
-		const value = {
-			goals: (p) => p.goals,
-			assists: (p) => {
-				var _p$totals$assists, _p$totals;
-				return (_p$totals$assists = (_p$totals = p.totals) === null || _p$totals === void 0 ? void 0 : _p$totals.assists) !== null && _p$totals$assists !== void 0 ? _p$totals$assists : 0;
-			},
-			tackles: (p) => {
-				var _p$totals$tackles, _p$totals2;
-				return (_p$totals$tackles = (_p$totals2 = p.totals) === null || _p$totals2 === void 0 ? void 0 : _p$totals2.tackles) !== null && _p$totals$tackles !== void 0 ? _p$totals$tackles : 0;
-			},
-			rating: (p) => {
-				var _p$average;
-				return p.matches * 2 >= when.week ? (_p$average = p.average) !== null && _p$average !== void 0 ? _p$average : 0 : 0;
-			}
-		};
-		const lists = Array.from({ length: divisions }, (_, division) => {
-			const here = playing.filter((p) => p.division === division);
-			return Object.fromEntries(boards.map((board) => {
-				const ranked = here.map((_ref) => {
-					let { id, name, club, matches } = _ref, p = _objectWithoutProperties(_ref, _excluded$1);
-					return {
-						id,
-						name,
-						club,
-						matches,
-						value: value[board](_objectSpread2({ matches }, p)),
-						place: 0
-					};
-				}).filter((p) => p.value > 0).sort((a, b) => b.value - a.value || a.matches - b.matches || a.club - b.club || (a.name < b.name ? -1 : 1)).map((_ref2) => {
-					let { matches } = _ref2;
-					return _objectWithoutProperties(_ref2, _excluded2);
-				});
-				ranked.forEach((p, i) => {
-					var _p$id, _places$_p$id;
-					p.place = i > 0 && ranked[i - 1].value === p.value ? ranked[i - 1].place : i + 1;
-					if (p.id !== null) ((_places$_p$id = places[_p$id = p.id]) !== null && _places$_p$id !== void 0 ? _places$_p$id : places[_p$id] = {})[board] = p;
-				});
-				return [board, ranked.slice(0, shown)];
-			}));
-		});
-		return _objectSpread2(_objectSpread2({}, when), {}, {
-			divisions: lists,
-			places
-		});
-	}
-	/** One of last week's matches, by its home club. */
-	var matchAt = (lineups, home) => {
-		var _lineups$find;
-		return (_lineups$find = lineups.find((l) => l.home === home)) !== null && _lineups$find !== void 0 ? _lineups$find : null;
-	};
-	// src/sim/stats.ts
-	var toldIn = ({ moments }) => ({
-		missed: moments.filter((m) => m.did === "shot").length,
-		tackles: moments.filter((m) => m.did === "tackle").length,
-		assists: moments.filter((m) => m.did === "assist").length
-	});
-	/** The same line-ups with numbers that add up to the score. `gap` is how much stronger the home side is. */
-	function withStats(match, gap, told, seed) {
-		const roll = dice(seed);
-		const swing = (most) => (roll() + roll() - 1) * most;
-		const count = (average) => {
-			const stop = Math.exp(-average);
-			let n = 0;
-			for (let p = roll(); p > stop; p *= roll()) n++;
-			return n;
-		};
-		const s = tuning.stats;
-		const home = Math.round(Math.min(s.mostPossession, Math.max(100 - s.mostPossession, 50 + gap * s.possessionPerStrength + s.possessionAtHome + swing(s.possessionSwing))));
-		const sides = match.sides.map((rows, i) => {
-			const [ball, edge] = i === 0 ? [home / 50, gap] : [2 - home / 50, -gap];
-			const attack = Math.exp(edge * s.shotsPerStrength + (i === 0 ? tuning.homeBoost : -tuning.homeBoost) + swing(s.attackSwing));
-			return rows.map((r) => {
-				var _told$get, _r$id, _told$get$assists, _told$get2, _r$id2;
-				const usual = s.each[r.role];
-				const time = r.started ? 1 : (90 - tuning.subMinute) / 90;
-				const { missed, tackles } = (_told$get = told.get((_r$id = r.id) !== null && _r$id !== void 0 ? _r$id : -1)) !== null && _told$get !== void 0 ? _told$get : {
-					missed: 0,
-					tackles: 0
-				};
-				const saved = count(usual.saved * time * attack);
-				const wide = Math.max(missed, count(usual.wide * time * attack));
-				const good = r.rating - tuning.baseRating;
-				const passes = Math.max(1, Math.round(usual.passes * time * ball * (1 + swing(s.passSwing))));
-				const passed = Math.round(passes * Math.min(.97, Math.max(.3, usual.accuracy + good * s.accuracyPerRating + swing(s.accuracySwing))));
-				return _objectSpread2(_objectSpread2({}, r), {}, { stats: {
-					shots: r.goals + saved + wide,
-					onTarget: r.goals + saved,
-					passes,
-					passed,
-					saves: 0,
-					assists: (_told$get$assists = (_told$get2 = told.get((_r$id2 = r.id) !== null && _r$id2 !== void 0 ? _r$id2 : -1)) === null || _told$get2 === void 0 ? void 0 : _told$get2.assists) !== null && _told$get$assists !== void 0 ? _told$get$assists : 0,
-					tackles: Math.max(tackles, count(usual.tackles * time * (2 - ball)))
-				} });
-			});
-		});
-		const teams = sides.map((rows, i) => {
-			const sum = (of) => rows.reduce((total, r) => total + r.stats[of], 0);
-			const ball = (i === 0 ? home / 50 : 2 - home / 50) * Math.exp(i === 0 ? tuning.homeBoost : -tuning.homeBoost);
-			return {
-				possession: i === 0 ? home : 100 - home,
-				shots: sum("shots"),
-				onTarget: sum("onTarget"),
-				corners: count(s.corners * ball * (1 + swing(s.cornerSwing))),
-				fouls: count(s.fouls)
-			};
-		});
-		sides.forEach((rows, i) => {
-			const keeper = rows.find((r) => r.role === "goalkeeper");
-			if (keeper) keeper.stats.saves = teams[1 - i].onTarget - (i === 0 ? match.them : match.us);
-		});
-		for (const rows of sides) {
-			let given = rows.reduce((sum, r) => sum + r.stats.assists, 0);
-			for (const scorer of rows) for (let goal = 0; goal < scorer.goals; goal++) {
-				if (given > 0 && scorer.id === null) {
-					given--;
-					continue;
-				}
-				if (roll() >= s.assisted) continue;
-				const others = rows.filter((r) => r.id === null && r !== scorer);
-				const share = (r) => s.assistShare[r.role] * (r.started ? 1 : (90 - tuning.subMinute) / 90);
-				let left = roll() * others.reduce((sum, r) => sum + share(r), 0);
-				const maker = others.find((r) => (left -= share(r)) < 0);
-				if (maker) maker.stats.assists++;
-			}
-		}
-		return _objectSpread2(_objectSpread2({}, match), {}, {
-			sides,
-			teams
-		});
 	}
 	// src/sim/squads.ts
 	var roles = ["goalkeeper", ...positions];
@@ -2084,7 +1809,8 @@
 		const subs = /* @__PURE__ */ new Set();
 		while (subs.size < Math.min(tuning.computerSubs, bench.length)) subs.add(bench[Math.floor(roll() * bench.length)]);
 		const scorers = /* @__PURE__ */ new Map();
-		const share = (c) => scoringShare[c.role] * (started.has(c) ? 1 : .25);
+		const best = squad.filter((c) => c.role === "striker").reduce((a, b) => a && a.ability >= b.ability ? a : b, void 0);
+		const share = (c) => scoringShare[c.role] * (started.has(c) ? 1 : .25) * (c === best ? tuning.mainScorer : 1);
 		const playing = squad.filter((c) => started.has(c) || subs.has(c));
 		const shares = playing.reduce((sum, c) => sum + share(c), 0);
 		for (let i = 0; shares > 0 && i < goals; i++) {
@@ -2191,6 +1917,420 @@
 			squads: next,
 			moves
 		};
+	}
+	// src/sim/honours.ts
+	var awards = [
+		"player",
+		"young",
+		"scorer",
+		"assists",
+		"keeper"
+	];
+	var awardNames = {
+		player: "Player of the Season",
+		young: "Young Player of the Season",
+		scorer: "Top Scorer",
+		assists: "Most Assists",
+		keeper: "Goalkeeper of the Season",
+		team: "Team of the Season"
+	};
+	var noHistory = {
+		seasons: [],
+		records: {},
+		fame: []
+	};
+	/** Only the season's numbers count, and real and computer players are picked the same way. */
+	function divisionHonours(here, champions) {
+		const winner = ({ id, name, club }, value) => ({
+			id,
+			name,
+			club,
+			value
+		});
+		const regulars = here.filter((p) => p.matches * 2 >= weeksPerSeason).sort((a, b) => b.average - a.average || b.matches - a.matches || a.club - b.club || (a.name < b.name ? -1 : 1));
+		const first = (who) => regulars.filter(who).slice(0, 1).map((p) => winner(p, p.average));
+		const most = (of) => {
+			const top = Math.max(0, ...here.map(of));
+			return top === 0 ? [] : here.filter((p) => of(p) === top).map((p) => winner(p, top));
+		};
+		return {
+			champions,
+			awards: {
+				player: first(() => true),
+				young: first((p) => p.age <= tuning.youngUntil),
+				keeper: first((p) => p.role === "goalkeeper"),
+				scorer: most((p) => p.goals),
+				assists: most((p) => {
+					var _p$totals$assists, _p$totals;
+					return (_p$totals$assists = (_p$totals = p.totals) === null || _p$totals === void 0 ? void 0 : _p$totals.assists) !== null && _p$totals$assists !== void 0 ? _p$totals$assists : 0;
+				})
+			},
+			team: roles.flatMap((role) => regulars.filter((p) => p.role === role).slice(0, startersFor(role)).map((p) => _objectSpread2(_objectSpread2({}, winner(p, p.average)), {}, { role })))
+		};
+	}
+	/** Everything a real player has won, newest last. */
+	var wonBy = ({ seasons }, id) => seasons.flatMap(({ season, divisions }) => divisions.flatMap((d, division) => [...awards.filter((a) => d.awards[a].some((w) => w.id === id)).map((what) => ({
+		season,
+		division,
+		what
+	})), ...d.team.some((w) => w.id === id) ? [{
+		season,
+		division,
+		what: "team"
+	}] : []]));
+	var famous = 20;
+	/** Adds the season that has just finished, before anyone gets a year older. */
+	function addSeason(history, season, tables, entrants, careers) {
+		const seasons = [...history.seasons, {
+			season,
+			divisions: tables.map((rows, division) => divisionHonours(entrants.filter((p) => p.division === division), standings(rows)[0].club))
+		}];
+		const records = _objectSpread2({}, history.records);
+		const beat = (kind, { id, name, club }, value) => {
+			var _old$value;
+			const old = records[kind];
+			if (value > ((_old$value = old === null || old === void 0 ? void 0 : old.value) !== null && _old$value !== void 0 ? _old$value : 0)) records[kind] = {
+				id,
+				name,
+				club,
+				value,
+				season
+			};
+		};
+		for (const p of entrants) {
+			var _p$totals$assists2, _p$totals2;
+			beat("goals", p, p.goals);
+			beat("assists", p, (_p$totals$assists2 = (_p$totals2 = p.totals) === null || _p$totals2 === void 0 ? void 0 : _p$totals2.assists) !== null && _p$totals$assists2 !== void 0 ? _p$totals$assists2 : 0);
+			if (p.matches * 2 >= weeksPerSeason) beat("rating", p, p.average);
+		}
+		const fame = [];
+		careers.forEach((c, id) => {
+			const sum = (of) => c.history.reduce((total, h) => {
+				var _h$of;
+				return total + ((_h$of = h[of]) !== null && _h$of !== void 0 ? _h$of : 0);
+			}, 0);
+			const [matches, goals] = [sum("matches"), sum("goals")];
+			beat("careerGoals", {
+				id,
+				name: c.name,
+				club: c.club
+			}, goals);
+			beat("careerMatches", {
+				id,
+				name: c.name,
+				club: c.club
+			}, matches);
+			if (!careerOver(c)) return;
+			const honours = c.history.filter((h) => {
+				var _h$finished;
+				return ((_h$finished = h.finished) === null || _h$finished === void 0 ? void 0 : _h$finished.division) === 0 && h.finished.place === 1;
+			}).length + wonBy(_objectSpread2(_objectSpread2({}, history), {}, { seasons }), id).length;
+			if (honours > 0) fame.push({
+				id,
+				name: c.name,
+				club: c.club,
+				matches,
+				goals,
+				average: sum("ratings") / matches,
+				honours
+			});
+		});
+		return {
+			seasons,
+			records,
+			fame: fame.sort((a, b) => b.honours - a.honours || b.average - a.average || a.id - b.id).slice(0, famous)
+		};
+	}
+	// src/sim/news.ts
+	var hatTrick = 3;
+	var named = ({ id, name }) => id === null || id === void 0 ? name : `${name} (real)`;
+	function add(all, club, { season, week }, text, big = false, about = null) {
+		var _all$club;
+		all[club] = [...(_all$club = all[club]) !== null && _all$club !== void 0 ? _all$club : [], {
+			season,
+			week,
+			text,
+			big,
+			about
+		}].slice(-15);
+	}
+	/** Every club's result, with who scored. */
+	function matchNews(news, lineups) {
+		const all = _objectSpread2({}, news);
+		for (const match of lineups) for (const side of [0, 1]) {
+			const [club, other] = side === 0 ? [match.home, match.away] : [match.away, match.home];
+			const [ours, theirs] = side === 0 ? [match.us, match.them] : [match.them, match.us];
+			const scorers = match.sides[side].filter((r) => r.goals > 0);
+			add(all, club, match, `${ours > theirs ? "Won" : ours < theirs ? "Lost" : "Drew"} ${ours}-${theirs} ${side === 0 ? "at home to" : "away at"} ${clubs[other].name}.` + (scorers.length > 0 ? ` Scored: ${scorers.map((r) => named(r) + (r.goals > 1 ? ` ${r.goals}` : "")).join(", ")}.` : ""));
+			for (const r of scorers) if (r.goals >= hatTrick) add(all, club, match, `${named(r)} scored ${r.goals} goals against ${clubs[other].name}!`, true, r.id);
+		}
+		return all;
+	}
+	/** Where every club finished, and who went up or down. `when` is the last week of the season. */
+	function seasonNews(news, ended, next, when) {
+		const all = _objectSpread2({}, news);
+		ended.forEach((rows, division) => standings(rows).forEach(({ club }, i) => {
+			add(all, club, when, `Finished ${ordinal(i + 1)} in Division ${division + 1}.`);
+			const now = myDivision(next, club);
+			if (now !== division) add(all, club, when, `${now < division ? "Promoted" : "Relegated"} to Division ${now + 1}.`, true);
+		}));
+		return all;
+	}
+	/** Who won what at each club. */
+	function awardNews(news, { season, divisions }) {
+		const all = _objectSpread2({}, news);
+		divisions.forEach((d, i) => awards.forEach((a) => d.awards[a].forEach((w) => {
+			add(all, w.club, {
+				season,
+				week: weeksPerSeason
+			}, `Award: ${named(w)} won ${awardNames[a]} in Division ${i + 1}.`, w.id !== null, w.id);
+		})));
+		return all;
+	}
+	/** Everyone who has just come or gone. Real players get a line each, and computer players share one. */
+	function moveNews(news, moves, when) {
+		const all = _objectSpread2({}, news);
+		const groups = /* @__PURE__ */ new Map();
+		const tell = (club, m, what, say) => {
+			var _groups$get;
+			if (m.id !== void 0) return add(all, club, when, say(named(m)), true, m.id);
+			const key = `${club} ${what}`;
+			const group = (_groups$get = groups.get(key)) !== null && _groups$get !== void 0 ? _groups$get : {
+				club,
+				names: [],
+				say
+			};
+			group.names.push(m.name);
+			groups.set(key, group);
+		};
+		for (const m of moves) {
+			if (typeof m.to === "number") {
+				const how = m.back ? "Back from loan" : m.from === "academy" ? "Joined from the academy" : m.loan ? "Joined on loan" : "Signed";
+				tell(m.to, m, how, (names) => `${how}: ${names}${m.id !== void 0 && m.from !== "academy" ? `, from ${clubs[m.from].name}` : ""}.`);
+			}
+			if (typeof m.from === "number") {
+				const how = m.back ? "Loan over" : m.to === "retired" ? "Retired" : m.to === "released" ? "Released" : m.loan ? "Left on loan" : "Sold";
+				tell(m.from, m, how, (names) => `${how}: ${names}${m.id !== void 0 && typeof m.to === "number" ? `, to ${clubs[m.to].name}` : ""}.`);
+			}
+		}
+		for (const { club, names, say } of groups.values()) add(all, club, when, say(names.join(", ")));
+		return all;
+	}
+	/** The match a real player was in last. */
+	var matchOf = (lineups, id) => {
+		var _lineups$find;
+		return (_lineups$find = lineups.find((l) => l.sides.some((side) => side.some((r) => r.id === id)))) !== null && _lineups$find !== void 0 ? _lineups$find : null;
+	};
+	/** The best-rated real players of the week, from the whole world. */
+	var bestReal = (lineups, count = 10) => lineups.flatMap((l) => l.sides.flatMap((side, i) => side.filter((r) => r.id !== null).map((r) => _objectSpread2(_objectSpread2({}, r), {}, { club: i === 0 ? l.home : l.away })))).sort((a, b) => b.rating - a.rating || b.goals - a.goals).slice(0, count);
+	// src/sim/players.ts
+	var _excluded$1 = [
+		"id",
+		"name",
+		"club",
+		"matches"
+	], _excluded2 = ["matches"];
+	var addTotals = (so, { stats: s }) => {
+		var _so$assists, _so$shots, _so$passes, _so$passed, _so$tackles;
+		return s && {
+			assists: ((_so$assists = so === null || so === void 0 ? void 0 : so.assists) !== null && _so$assists !== void 0 ? _so$assists : 0) + s.assists,
+			shots: ((_so$shots = so === null || so === void 0 ? void 0 : so.shots) !== null && _so$shots !== void 0 ? _so$shots : 0) + s.shots,
+			passes: ((_so$passes = so === null || so === void 0 ? void 0 : so.passes) !== null && _so$passes !== void 0 ? _so$passes : 0) + s.passes,
+			passed: ((_so$passed = so === null || so === void 0 ? void 0 : so.passed) !== null && _so$passed !== void 0 ? _so$passed : 0) + s.passed,
+			tackles: ((_so$tackles = so === null || so === void 0 ? void 0 : so.tackles) !== null && _so$tackles !== void 0 ? _so$tackles : 0) + s.tackles
+		};
+	};
+	var line = ({ matches, starts, goals = 0, ratings, totals }) => ({
+		matches,
+		starts,
+		goals,
+		average: matches > 0 ? ratings / matches : null,
+		totals: totals !== null && totals !== void 0 ? totals : null
+	});
+	function realPage(id, career, honours = []) {
+		var _parent$club;
+		const { name, position, club, history, parent, best } = career;
+		return {
+			id,
+			name,
+			role: position,
+			club,
+			age: age(career),
+			ability: ability(career),
+			retired: careerOver(career),
+			onLoanFrom: (_parent$club = parent === null || parent === void 0 ? void 0 : parent.club) !== null && _parent$club !== void 0 ? _parent$club : null,
+			season: line(history[history.length - 1]),
+			honours,
+			past: history.map((h) => _objectSpread2({
+				season: h.season,
+				clubs: h.clubs,
+				choice: h.choice,
+				finished: h.finished
+			}, line(h))),
+			best: best && {
+				season: best.season,
+				club: best.club,
+				opponent: best.match.opponent,
+				home: best.match.home,
+				goalsFor: best.match.goalsFor,
+				goalsAgainst: best.match.goalsAgainst,
+				rating: best.match.rating
+			}
+		};
+	}
+	var computerPage = (club, c) => ({
+		id: null,
+		name: c.name,
+		role: c.role,
+		club,
+		age: c.age,
+		ability: c.ability,
+		retired: false,
+		onLoanFrom: null,
+		season: line(c),
+		past: [],
+		honours: [],
+		best: null
+	});
+	var boards = [
+		"goals",
+		"assists",
+		"rating",
+		"tackles"
+	];
+	var shown = 10;
+	/** `playing` is everyone with a place at a club, real or not. */
+	function leadersOf(playing, divisions, when) {
+		const places = {};
+		const value = {
+			goals: (p) => p.goals,
+			assists: (p) => {
+				var _p$totals$assists, _p$totals;
+				return (_p$totals$assists = (_p$totals = p.totals) === null || _p$totals === void 0 ? void 0 : _p$totals.assists) !== null && _p$totals$assists !== void 0 ? _p$totals$assists : 0;
+			},
+			tackles: (p) => {
+				var _p$totals$tackles, _p$totals2;
+				return (_p$totals$tackles = (_p$totals2 = p.totals) === null || _p$totals2 === void 0 ? void 0 : _p$totals2.tackles) !== null && _p$totals$tackles !== void 0 ? _p$totals$tackles : 0;
+			},
+			rating: (p) => {
+				var _p$average;
+				return p.matches * 2 >= when.week ? (_p$average = p.average) !== null && _p$average !== void 0 ? _p$average : 0 : 0;
+			}
+		};
+		const lists = Array.from({ length: divisions }, (_, division) => {
+			const here = playing.filter((p) => p.division === division);
+			return Object.fromEntries(boards.map((board) => {
+				const ranked = here.map((_ref) => {
+					let { id, name, club, matches } = _ref, p = _objectWithoutProperties(_ref, _excluded$1);
+					return {
+						id,
+						name,
+						club,
+						matches,
+						value: value[board](_objectSpread2({ matches }, p)),
+						place: 0
+					};
+				}).filter((p) => p.value > 0).sort((a, b) => b.value - a.value || a.matches - b.matches || a.club - b.club || (a.name < b.name ? -1 : 1)).map((_ref2) => {
+					let { matches } = _ref2;
+					return _objectWithoutProperties(_ref2, _excluded2);
+				});
+				ranked.forEach((p, i) => {
+					var _p$id, _places$_p$id;
+					p.place = i > 0 && ranked[i - 1].value === p.value ? ranked[i - 1].place : i + 1;
+					if (p.id !== null) ((_places$_p$id = places[_p$id = p.id]) !== null && _places$_p$id !== void 0 ? _places$_p$id : places[_p$id] = {})[board] = p;
+				});
+				return [board, ranked.slice(0, shown)];
+			}));
+		});
+		return _objectSpread2(_objectSpread2({}, when), {}, {
+			divisions: lists,
+			places
+		});
+	}
+	/** One of last week's matches, by its home club. */
+	var matchAt = (lineups, home) => {
+		var _lineups$find;
+		return (_lineups$find = lineups.find((l) => l.home === home)) !== null && _lineups$find !== void 0 ? _lineups$find : null;
+	};
+	// src/sim/stats.ts
+	var toldIn = ({ moments }) => ({
+		missed: moments.filter((m) => m.did === "shot").length,
+		tackles: moments.filter((m) => m.did === "tackle").length,
+		assists: moments.filter((m) => m.did === "assist").length
+	});
+	/** The same line-ups with numbers that add up to the score. `gap` is how much stronger the home side is. */
+	function withStats(match, gap, told, seed) {
+		const roll = dice(seed);
+		const swing = (most) => (roll() + roll() - 1) * most;
+		const count = (average) => {
+			const stop = Math.exp(-average);
+			let n = 0;
+			for (let p = roll(); p > stop; p *= roll()) n++;
+			return n;
+		};
+		const s = tuning.stats;
+		const home = Math.round(Math.min(s.mostPossession, Math.max(100 - s.mostPossession, 50 + gap * s.possessionPerStrength + s.possessionAtHome + swing(s.possessionSwing))));
+		const sides = match.sides.map((rows, i) => {
+			const [ball, edge] = i === 0 ? [home / 50, gap] : [2 - home / 50, -gap];
+			const attack = Math.exp(edge * s.shotsPerStrength + (i === 0 ? tuning.homeBoost : -tuning.homeBoost) + swing(s.attackSwing));
+			return rows.map((r) => {
+				var _told$get, _r$id, _told$get$assists, _told$get2, _r$id2;
+				const usual = s.each[r.role];
+				const time = r.started ? 1 : (90 - tuning.subMinute) / 90;
+				const { missed, tackles } = (_told$get = told.get((_r$id = r.id) !== null && _r$id !== void 0 ? _r$id : -1)) !== null && _told$get !== void 0 ? _told$get : {
+					missed: 0,
+					tackles: 0
+				};
+				const saved = count(usual.saved * time * attack);
+				const wide = Math.max(missed, count(usual.wide * time * attack));
+				const good = r.rating - tuning.baseRating;
+				const passes = Math.max(1, Math.round(usual.passes * time * ball * (1 + swing(s.passSwing))));
+				const passed = Math.round(passes * Math.min(.97, Math.max(.3, usual.accuracy + good * s.accuracyPerRating + swing(s.accuracySwing))));
+				return _objectSpread2(_objectSpread2({}, r), {}, { stats: {
+					shots: r.goals + saved + wide,
+					onTarget: r.goals + saved,
+					passes,
+					passed,
+					saves: 0,
+					assists: (_told$get$assists = (_told$get2 = told.get((_r$id2 = r.id) !== null && _r$id2 !== void 0 ? _r$id2 : -1)) === null || _told$get2 === void 0 ? void 0 : _told$get2.assists) !== null && _told$get$assists !== void 0 ? _told$get$assists : 0,
+					tackles: Math.max(tackles, count(usual.tackles * time * (2 - ball)))
+				} });
+			});
+		});
+		const teams = sides.map((rows, i) => {
+			const sum = (of) => rows.reduce((total, r) => total + r.stats[of], 0);
+			const ball = (i === 0 ? home / 50 : 2 - home / 50) * Math.exp(i === 0 ? tuning.homeBoost : -tuning.homeBoost);
+			return {
+				possession: i === 0 ? home : 100 - home,
+				shots: sum("shots"),
+				onTarget: sum("onTarget"),
+				corners: count(s.corners * ball * (1 + swing(s.cornerSwing))),
+				fouls: count(s.fouls)
+			};
+		});
+		sides.forEach((rows, i) => {
+			const keeper = rows.find((r) => r.role === "goalkeeper");
+			if (keeper) keeper.stats.saves = teams[1 - i].onTarget - (i === 0 ? match.them : match.us);
+		});
+		for (const rows of sides) {
+			let given = rows.reduce((sum, r) => sum + r.stats.assists, 0);
+			for (const scorer of rows) for (let goal = 0; goal < scorer.goals; goal++) {
+				if (given > 0 && scorer.id === null) {
+					given--;
+					continue;
+				}
+				if (roll() >= s.assisted) continue;
+				const others = rows.filter((r) => r.id === null && r !== scorer);
+				const share = (r) => s.assistShare[r.role] * (r.started ? 1 : (90 - tuning.subMinute) / 90);
+				let left = roll() * others.reduce((sum, r) => sum + share(r), 0);
+				const maker = others.find((r) => (left -= share(r)) < 0);
+				if (maker) maker.stats.assists++;
+			}
+		}
+		return _objectSpread2(_objectSpread2({}, match), {}, {
+			sides,
+			teams
+		});
 	}
 	// src/sim/world.ts
 	function newWorld(seed) {
@@ -2487,6 +2627,7 @@
 	}
 	/** Plays a week for everyone. After the last one, the next season starts straight away. */
 	function playWorldWeek(world) {
+		var _next$history;
 		const before = world;
 		for (const { id, career, pretend } of active(world)) {
 			if (pretend && age(career) >= tuning.retireFrom + 2) world = retire(world, id, true);
@@ -2610,10 +2751,12 @@
 			lineups,
 			news: matchNews(world.news, lineups)
 		}), tables);
-		next = _objectSpread2(_objectSpread2({}, next), {}, { leaders: leaders(next, {
+		const entrants = playedIn(next, season);
+		next = _objectSpread2(_objectSpread2({}, next), {}, { leaders: leadersOf(entrants, tables.length, {
 			season,
 			week
 		}) });
+		if (week === weeksPerSeason) next = _objectSpread2(_objectSpread2({}, next), {}, { history: addSeason((_next$history = next.history) !== null && _next$history !== void 0 ? _next$history : noHistory, season, tables, entrants, members.map((m) => m.career)) });
 		if (week === weeksPerSeason) next = newSeason(next, [...teams.values()].flat().map(({ id }) => id));
 		else if (next.week === tuning.windowWeek) next = computersMove(next);
 		return tellMoves(before, withAdvice(seeRivals(next)));
@@ -2645,10 +2788,10 @@
 			season,
 			week: 1,
 			tables,
-			news: seasonNews(ended.news, ended.tables, tables, {
+			news: awardNews(seasonNews(ended.news, ended.tables, tables, {
 				season: ended.season,
 				week: weeksPerSeason
-			}),
+			}), ended.history.seasons[ended.history.seasons.length - 1]),
 			moves: [...playing.flatMap((id) => {
 				const { career: c } = ended.members[id];
 				return careerOver(c) ? [retired(c.name, c.club, id)] : c.parent ? [{
@@ -2668,25 +2811,29 @@
 		for (let club = 0; club < world.squads.length; club++) world = fillSquad(world, club);
 		return makeRoom(computersMove(world));
 	}
-	/** Includes real players whose careers end with this season's last match. */
-	function leaders(world, when) {
+	/** Everyone at a club this season. Includes real players whose careers end with its last match. */
+	function playedIn(world, season) {
 		const division = new Map(world.tables.flatMap((rows, i) => rows.map(({ club }) => [club, i])));
-		return leadersOf([...world.squads.flatMap((squad, club) => squad.map((c) => _objectSpread2(_objectSpread2({}, computerPage(club, c).season), {}, {
+		return [...world.squads.flatMap((squad, club) => squad.map((c) => _objectSpread2(_objectSpread2({}, computerPage(club, c).season), {}, {
 			id: null,
 			name: c.name,
 			club,
-			division: division.get(club)
-		}))), ...world.members.flatMap(({ career: c }, id) => c.season === when.season && c.history[c.history.length - 1].season === when.season ? [_objectSpread2(_objectSpread2({}, realPage(id, c).season), {}, {
+			division: division.get(club),
+			role: c.role,
+			age: c.age
+		}))), ...world.members.flatMap(({ career: c }, id) => c.season === season ? [_objectSpread2(_objectSpread2({}, realPage(id, c).season), {}, {
 			id,
 			name: c.name,
 			club: c.club,
-			division: division.get(c.club)
-		})] : [])], world.tables.length, when);
+			division: division.get(c.club),
+			role: c.position,
+			age: tuning.firstAge + season - 1
+		})] : [])];
 	}
 	/** Anyone in the world: a real player by their number, or a computer player by their club and name. */
 	function pageOf(world, who) {
-		var _world$squads$club;
-		if (typeof who === "number") return world.members[who] ? realPage(who, world.members[who].career) : null;
+		var _world$history, _world$squads$club;
+		if (typeof who === "number") return world.members[who] ? realPage(who, world.members[who].career, wonBy((_world$history = world.history) !== null && _world$history !== void 0 ? _world$history : noHistory, who)) : null;
 		const { club, name } = typeof who === "object" && who !== null ? who : {};
 		const found = typeof club === "number" ? (_world$squads$club = world.squads[club]) === null || _world$squads$club === void 0 ? void 0 : _world$squads$club.find((c) => c.name === name) : void 0;
 		return found ? computerPage(club, found) : null;
@@ -2817,12 +2964,14 @@
 			const { world } = this.state;
 			const next = playWorldWeek(world);
 			const number = (world.season - 1) * weeksPerSeason + world.week;
+			const ended = next.season > world.season;
+			const won = (id) => ended ? wonBy(next.history, id).filter((w) => w.season === world.season).map(({ what, division }) => `${what === "team" ? "a place in the " : ""}${awardNames[what]} in Division ${division + 1}`) : [];
 			return _objectSpread2(_objectSpread2({}, next), {}, { members: next.members.map((m, id) => {
 				var _next$news$before$clu;
 				const before = world.members[id].career;
 				if (m.pretend || careerOver(before)) return m;
 				const big = ((_next$news$before$clu = next.news[before.club]) !== null && _next$news$before$clu !== void 0 ? _next$news$before$clu : []).filter((n) => n.big && n.about !== id && n.season === world.season && n.week === world.week);
-				return _objectSpread2(_objectSpread2({}, m), {}, { missed: addWeek(m.missed, before, m.career, number, big.map((n) => n.text)) });
+				return _objectSpread2(_objectSpread2({}, m), {}, { missed: addWeek(m.missed, before, m.career, number, big.map((n) => n.text), won(id)) });
 			}) });
 		}
 		/** Answers one request. `who` is an account the sign-in has vouched for, `from` is their internet connection. Nothing in `body` is trusted. */
@@ -3013,6 +3162,7 @@
 				})),
 				other: matchAt(world.lineups, looking.match),
 				player: pageOf(world, looking.player),
+				history: looking.history === void 0 ? null : historyOf(world, looking.history),
 				leaders: world.leaders ? {
 					season: world.leaders.season,
 					week: world.leaders.week,
@@ -3023,6 +3173,20 @@
 			};
 		}
 	};
+	/** One season's awards at a time, as the whole list keeps growing. The latest, unless they asked for another. */
+	function historyOf({ history = noHistory }, season) {
+		var _ref, _seasons$find;
+		const { seasons, records, fame } = history;
+		return {
+			champions: seasons.map((s) => ({
+				season: s.season,
+				clubs: s.divisions.map((d) => d.champions)
+			})),
+			season: (_ref = (_seasons$find = seasons.find((s) => s.season === season)) !== null && _seasons$find !== void 0 ? _seasons$find : seasons[seasons.length - 1]) !== null && _ref !== void 0 ? _ref : null,
+			records,
+			fame
+		};
+	}
 	var countGoing = (world) => world.members.reduce((n, m) => n + Number(!careerOver(m.career)), 0);
 	// src/server/signin.ts
 	/** Someone's internet connection. Homes get a whole block of the newer addresses, so only the first half of one counts. */
