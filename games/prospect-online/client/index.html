@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Prospect</title>
-    <script type="module" crossorigin src="./assets/index-DDRalNIy.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-KV2yeM1g.css">
+    <script type="module" crossorigin src="./assets/index-Cad-7ri7.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-B4URKvHb.css">
   </head>
   <body>
     <div id="bar" hidden>
@@ -129,9 +129,10 @@
     <p id="match-none" data-in="match" hidden>Your line-ups and rating appear here after your first match.</p>
 
     <section id="match" hidden data-in="match">
+      <p id="match-back" hidden><a href="#/world">Back to the world</a> or <a href="#/match">see your match</a></p>
       <h2 id="match-title"></h2>
       <p id="match-scorers"></p>
-      <div id="match-pages" role="group" aria-label="About this match">
+      <div id="match-pages" class="pages" role="group" aria-label="About this match">
         <button type="button" data-page="lineups" aria-pressed="true">Line-ups</button>
         <button type="button" data-page="teams" aria-pressed="false">Team stats</button>
         <button type="button" data-page="players" aria-pressed="false">Player stats</button>
@@ -148,7 +149,7 @@
         <table id="player-stats"></table>
         <p><small>Shots: how many, then how many were on target. Passes: how many reached a teammate, out of how many tried.</small></p>
       </div>
-      <p class="key"><span class="you">You</span> <span class="real">Real player ◆</span> <span>Computer player</span> <span>⚽ Goal</span> <span>★ Best player</span></p>
+      <p class="key"><span class="you">You</span> <span class="real">Real player ◆</span> <span>Computer player</span> <span>⚽ Goal</span> <span>👟 Assist</span> <span>★ Best player</span></p>
     </section>
 
     <section id="report" aria-live="polite" hidden data-in="match">
@@ -184,6 +185,36 @@
         <summary>Comings and goings this season</summary>
         <ul id="squad-moves"></ul>
       </details>
+    </section>
+
+    <section id="division" hidden data-in="world">
+      <h2>Around the league</h2>
+      <p><label for="division-pick"><strong>Look at</strong></label> <select id="division-pick"></select></p>
+      <h3 id="leaders-title">Season leaders</h3>
+      <div id="boards" class="pages" role="group" aria-label="Season leaders">
+        <button type="button" data-board="goals">Goals</button>
+        <button type="button" data-board="assists">Assists</button>
+        <button type="button" data-board="rating">Rating</button>
+        <button type="button" data-board="tackles">Tackles</button>
+      </div>
+      <table id="leaders"></table>
+      <p><small id="leaders-help"></small></p>
+      <h3 id="results-title"></h3>
+      <table id="results"></table>
+      <p><small>Pick a score to see that match.</small></p>
+    </section>
+
+    <section id="person" hidden data-in="player">
+      <p><button type="button" class="link" id="person-back">Back</button></p>
+      <h2 id="person-name"></h2>
+      <p id="person-about"></p>
+      <dl id="person-season"></dl>
+      <div id="person-past">
+        <h3>Career</h3>
+        <div class="scroll"><table id="person-table"></table></div>
+        <p id="person-best"></p>
+      </div>
+      <p><small id="person-help"></small></p>
     </section>
 
     <section id="best" hidden data-in="world">
