@@ -58,6 +58,20 @@ Only servers whose binary or port changed are restarted; the rest keep running w
 
 A game with a Node server needs Node 22.13 or newer on the VM (in `PATH` or `~/.nvm`, or set `NODE=/path/to/node`). The build copies only the files that server imports, so the same rule holds: it restarts when one of those changed, which includes a sim it shares with the client.
 
+### Crashes and reboots
+
+Run this once on the VM, as the user who deploys:
+
+```bash
+sudo loginctl enable-linger "$USER"
+```
+
+From the next deploy (or `/srv/slop/start.sh update`) on, every server is a systemd user service made from one template, `slop@<name>`. Servers start at boot and restart about two seconds after a crash. New games get a service on their first deploy and removed games lose theirs; neither needs root. Moving over restarts each server once. Without this command servers still run, but as background processes that stay down after a crash or a reboot, and each deploy says so.
+
+Databases survive a restart; matches in progress don't. nginx has its own service: `systemctl is-enabled nginx` tells whether it starts at boot.
+
+`/srv/slop/start.sh status` shows what is running and how often it was restarted, and `/srv/slop/logs/<name>.log` has each server's output. `start.sh stop` lasts until the next start, deploy or reboot.
+
 ### Deploy from GitHub Actions
 
 `.github/workflows/deploy.yml` runs the tests and then `deploy/deploy.sh` on a GitHub-hosted runner, on every push to `main` or from the Actions tab (**deploy → Run workflow**). One-time setup, from your own machine (`gh` is the GitHub CLI, signed in with `gh auth login`):
